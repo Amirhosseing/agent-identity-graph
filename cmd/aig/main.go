@@ -59,6 +59,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdAnalyze(rest, stdout, stderr)
 	case "queries":
 		return cmdQueries(rest, stdout, stderr)
+	case "export":
+		return cmdExport(rest, stdout, stderr)
 	case "explain":
 		return cmdExplain(rest, stdout, stderr)
 	case "snapshot":
@@ -82,6 +84,7 @@ Commands:
   build      Build a signed-ready graph snapshot from read-only exports
   analyze    Run built-in path queries against a snapshot and render findings
   queries    List built-in identity path queries
+  export     Export a snapshot for Neo4j (Cypher) or canonical snapshot JSON
   explain    Explain one finding and its full graph path
   snapshot   keygen | sign | verify | hash | inspect
   doctor     Validate the example snapshot, queries and demo coverage
@@ -106,6 +109,7 @@ Examples:
   aig analyze snapshot.json --public-key aig-public.pem --sig snapshot.json.sig \
             --out html --output report.html --fail-on high
   aig analyze snapshot.json --out sarif --output aig.sarif --fail-on none
+  aig export snapshot.json --format cypher --output aig.cypher
   aig explain snapshot.json AIG-001-xxxxxxxx
 
 Exit codes:
@@ -350,6 +354,51 @@ func loadVerified(snapshotPath, pubKey, sigPath string) (*model.Graph, error) {
 		return nil, err
 	}
 	return g, nil
+}
+
+func cmdExport(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("export", stderr)
+	format := fs.String("format", "cypher", "export format: cypher (Neo4j script) or json (canonical snapshot)")
+	output := fs.String("output", "", "write export to file instead of stdout")
+	fs.StringVar(output, "o", "", "write export to file (alias for --output)")
+	pubKey := fs.String("public-key", "", "verify snapshot signature with this Ed25519 public key before export")
+	sigPath := fs.String("sig", "", "detached signature file (default: <snapshot>.sig when --public-key is set)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig export [flags] <snapshot.json>")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) != 1 {
+		fs.Usage()
+		return exitError
+	}
+	g, err := loadVerified(positional[0], *pubKey, *sigPath)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	var content string
+	switch strings.ToLower(strings.TrimSpace(*format)) {
+	case "cypher", "neo4j":
+		content = report.RenderCypher(g)
+	case "json":
+		b, err := snapshot.Marshal(g)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		content = string(b)
+	default:
+		return fail(stderr, fmt.Errorf("invalid --format %q (want cypher or json)", *format))
+	}
+	if err := writeOutput(*output, content, stdout); err != nil {
+		return fail(stderr, err)
+	}
+	return exitOK
 }
 
 func cmdAnalyze(args []string, stdout, stderr io.Writer) int {

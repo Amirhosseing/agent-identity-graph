@@ -214,6 +214,49 @@ func TestSignVerifyAndVerifiedAnalyze(t *testing.T) {
 	}
 }
 
+func TestExport(t *testing.T) {
+	snap := demo("snapshot.json")
+	code, out, errOut := runCLI(t, "export", snap, "--format", "cypher")
+	if code != 0 {
+		t.Fatalf("export cypher code=%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, "// nodes=44 edges=56 usage_events=7") || strings.Count(out, "MERGE (a)-[r:") != 56 || strings.Count(out, "MERGE (n:") != 44 {
+		t.Errorf("cypher export counts wrong:\n%s", out[:min(len(out), 300)])
+	}
+	outFile := filepath.Join(t.TempDir(), "aig.cypher")
+	code, _, errOut = runCLI(t, "export", snap, "--format", "cypher", "-o", outFile)
+	if code != 0 {
+		t.Fatalf("export file code=%d stderr=%s", code, errOut)
+	}
+	if data, err := os.ReadFile(outFile); err != nil || string(data) != out {
+		t.Errorf("cypher file differs from stdout export: err=%v", err)
+	}
+	code, out, errOut = runCLI(t, "export", snap, "--format", "json")
+	if code != 0 {
+		t.Fatalf("export json code=%d stderr=%s", code, errOut)
+	}
+	var snapOut struct {
+		Schema string `json:"schema"`
+		Nodes  []any  `json:"nodes"`
+		Edges  []any  `json:"edges"`
+	}
+	if err := json.Unmarshal([]byte(out), &snapOut); err != nil || len(snapOut.Nodes) != 44 || len(snapOut.Edges) != 56 || snapOut.Schema == "" {
+		t.Errorf("json export invalid: err=%v nodes=%d edges=%d", err, len(snapOut.Nodes), len(snapOut.Edges))
+	}
+	if code, _, _ := runCLI(t, "export", snap, "--format", "xml"); code != exitError {
+		t.Errorf("invalid format exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "export"); code != exitError {
+		t.Errorf("export without snapshot exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "export", "missing.json"); code != exitError {
+		t.Errorf("export missing snapshot exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "export", snap, "--sig", snap+".sig"); code != exitError {
+		t.Errorf("export --sig without --public-key exit = %d", code)
+	}
+}
+
 func TestUsageErrors(t *testing.T) {
 	if code, _, _ := runCLI(t, "nope"); code != exitError {
 		t.Errorf("unknown command exit = %d", code)
@@ -227,7 +270,7 @@ func TestUsageErrors(t *testing.T) {
 	if code, _, _ := runCLI(t, "analyze", "missing.json"); code != exitError {
 		t.Errorf("missing snapshot exit = %d", code)
 	}
-	if code, out, _ := runCLI(t, "version"); code != 0 || !strings.Contains(out, "aig 0.1.0") {
+	if code, out, _ := runCLI(t, "version"); code != 0 || !strings.Contains(out, "aig 0.2.0") {
 		t.Errorf("version output: %q", out)
 	}
 	if code, out, _ := runCLI(t, "help"); code != 0 || !strings.Contains(out, "aig build") {

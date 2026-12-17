@@ -7,9 +7,17 @@ All notable changes to Agent Identity Graph are documented here. The format foll
 ### Planned
 
 - Live read-only collector helpers (AWS IAM, Kubernetes RBAC, GitHub org, CloudTrail JSONL).
-- Neo4j/Cypher export and optional PostgreSQL snapshot store.
+- Optional PostgreSQL snapshot store and live Neo4j synchronization.
 - Action/resource-level least-privilege diffs and transitive usage attribution.
 - GCP IAM, Entra ID/Okta and Vault policy importers.
+
+## [0.2.0] - 2026-12-17
+
+### Added
+
+- `aig export <snapshot> --format cypher` (alias `neo4j`): deterministic, idempotent Neo4j Cypher script with `MERGE` for every node (typed labels), relationship (upper-snake-case types), usage-event nodes, node/edge properties, proper Cypher string escaping and sorted output for stable diffs.
+- `aig export --format json`: canonical snapshot JSON re-emission; both formats accept `--public-key`/`--sig` to verify the snapshot before export.
+- Unit, demo-snapshot and CLI tests for Cypher counts (44 nodes, 56 relationships, 7 usage events), escaping, determinism, file output and invalid usage.
 
 ## [0.1.0] - 2026-12-17
 
@@ -38,8 +46,9 @@ Initial alpha release.
 
 - Inputs are exports; no live cloud API calls.
 - IAM/Kubernetes evaluation is simplified (no Deny/NotAction/SCPs/permission boundaries/condition solving).
-- No persistent server, PostgreSQL/Neo4j store or multi-user web UI in this release.
+- No persistent server, live Neo4j/PostgreSQL store or multi-user web UI in this release; Neo4j import is via an exported Cypher script.
 - Usage attribution is direct (principal-only), not transitive.
 
-[Unreleased]: https://github.com/Amirhosseing/agent-identity-graph/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Amirhosseing/agent-identity-graph/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.1.0

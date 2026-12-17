@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Amirhosseing/agent-identity-graph/internal/analyze"
+	"github.com/Amirhosseing/agent-identity-graph/internal/model"
 	"github.com/Amirhosseing/agent-identity-graph/internal/snapshot"
 )
 
@@ -117,6 +118,75 @@ func TestEmptyReport(t *testing.T) {
 	}
 	if !strings.Contains(mustHTML(t, r), "No identity risk paths found") {
 		t.Errorf("empty HTML report wrong")
+	}
+}
+
+func TestRenderCypherDemo(t *testing.T) {
+	g, _, err := snapshot.Load(filepath.Join("..", "..", "examples", "demo", "snapshot.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := RenderCypher(g)
+	if out != RenderCypher(g) {
+		t.Error("Cypher export must be deterministic")
+	}
+	for _, want := range []string{
+		"// nodes=44 edges=56 usage_events=7",
+		"MERGE (n:Agent {id: 'agent:agent-platform'})",
+		"SET type = 'Agent', name = 'agent-platform'",
+		"MATCH (a {id: 'agent:agent-platform'}), (b {id: 'mcp:docs'})",
+		"MERGE (a)-[r:USES]->(b)",
+		"MERGE (u:UsageEvent {id: 'usage:1'})",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Cypher export missing %q", want)
+		}
+	}
+	if got := strings.Count(out, "MERGE (n:"); got != 44 {
+		t.Errorf("node MERGE count = %d, want 44", got)
+	}
+	if got := strings.Count(out, "MERGE (a)-[r:"); got != 56 {
+		t.Errorf("relationship MERGE count = %d, want 56", got)
+	}
+	if got := strings.Count(out, "MERGE (u:UsageEvent"); got != 7 {
+		t.Errorf("usage MERGE count = %d, want 7", got)
+	}
+	// Every MATCH must refer to a node merged above.
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "MATCH (a {id: '") {
+			parts := strings.Split(line, "'")
+			if len(parts) < 4 {
+				t.Errorf("malformed MATCH line: %q", line)
+				continue
+			}
+			for _, id := range []string{parts[1], parts[3]} {
+				if !g.HasNode(id) {
+					t.Errorf("MATCH references unknown node %q", id)
+				}
+			}
+		}
+	}
+}
+
+func TestRenderCypherEscaping(t *testing.T) {
+	g := model.NewGraph()
+	g.AddNode(model.Node{ID: "node:'x\\y", Type: "Agent", Name: "line1\nline2 'q'", InternetExposed: true, Attributes: map[string]any{"k": "v"}})
+	g.AddNode(model.Node{ID: "role:target", Type: "Role", Name: "target"})
+	g.AddEdge(model.Edge{From: "node:'x\\y", To: "role:target", Type: "weird type!", Actions: []string{"a'b", `c\d`}, Admin: true, Evidence: "line1\nline2"})
+	out := RenderCypher(g)
+	for _, want := range []string{
+		`MERGE (n:Agent {id: 'node:\'x\\y'})`,
+		`name = 'line1\nline2 \'q\''`,
+		`internet_exposed = true`,
+		`attributes_json = '{"k":"v"}'`,
+		`MERGE (a)-[r:WEIRD_TYPE]->(b)`,
+		`actions = ['a\'b', 'c\\d']`,
+		`admin = true`,
+		`evidence = 'line1\nline2'`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("escaped Cypher missing %q:\n%s", want, out)
+		}
 	}
 }
 

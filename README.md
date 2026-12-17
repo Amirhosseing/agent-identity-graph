@@ -26,7 +26,7 @@ Agent Identity Graph maps AI agents, MCP servers, tools, credentials, CI workflo
 
 ## Project status
 
-**Alpha (`v0.1.0`).** The offline graph builder, read-only importers, 10 path queries, Ed25519 snapshot signing, and text/JSON/SARIF/Markdown/HTML reports are implemented and tested.
+**Alpha (`v0.2.0`).** The offline graph builder, read-only importers, 10 path queries, Ed25519 snapshot signing, Neo4j Cypher export, and text/JSON/SARIF/Markdown/HTML reports are implemented and tested.
 
 - **44 nodes, 56 edges, 7 usage events** in the included demo snapshot
 - **10 / 10 built-in queries** produce explained findings on the demo
@@ -109,6 +109,7 @@ Inspect the demo case inputs in [`examples/demo/`](examples/demo/):
 | `aig analyze <snapshot>` | Run queries, render a report, optionally verify a signature and gate CI |
 | `aig queries` | List built-in queries with IDs, default severity and descriptions |
 | `aig explain <snapshot> <finding-id>` | Show one finding's full path, edge evidence, explanation and fix |
+| `aig export <snapshot> --format cypher\|json` | Export an idempotent Neo4j `MERGE` Cypher script (with optional signature verification) or canonical snapshot JSON |
 | `aig snapshot keygen` | Generate an Ed25519 private/public key pair (PEM) |
 | `aig snapshot sign` / `verify` | Create or verify a detached signature over a snapshot file |
 | `aig snapshot hash` / `inspect` | Print the SHA-256 digest or a summary of a snapshot |
@@ -273,13 +274,13 @@ agent-identity-graph/
 - Role chaining is captured from `trust_policy` principals and explicit role references; service control policies and session policies are not modeled.
 - Kubernetes RBAC supports ServiceAccount/User/Group bindings, namespaced/cluster roles and wildcard resources; admission, Pod Security and workload manifests are not imported.
 - Usage data is batch ETL, not streaming; a role is "used" only if a usage event names it as `principal`.
-- No persistent server, SQL/Neo4j graph store or multi-user web UI in `v0.1.0`; reports are static HTML/JSON/SARIF.
+- No persistent server, live Neo4j connection, PostgreSQL store or multi-user web UI; `aig export --format cypher` generates a reviewable, idempotent Neo4j `MERGE` script for import via `cypher-shell`, and reports are static HTML/JSON/SARIF.
 - Heuristic path queries can produce multiple findings per resource (for example a wildcard admin role reaching every production resource). Findings are investigative leads, not proof of exploitability.
 
 **Roadmap:**
 
 - v0.2: collector scripts/connectors for live read-only AWS IAM, Kubernetes RBAC, GitHub org and Entra/Okta exports; JSONL usage import for CloudTrail.
-- v0.3: Neo4j/Cypher export, optional PostgreSQL-backed snapshot store, OIDC SSO for a read-only web UI.
+- v0.3: Optional PostgreSQL-backed snapshot store, live Neo4j sync, OIDC SSO for a read-only web UI.
 - v0.4: least-privilege diff generation (Terraform/IAM policy proposals), unused-grant analysis at action/resource level, snapshot drift between builds.
 - Later: GCP IAM and Azure RBAC/Entra connectors, permission boundaries/SCPs, OPA/Rego-compiled query layer, Jira/Slack workflow integrations.
 
