@@ -26,7 +26,7 @@ Agent Identity Graph maps AI agents, MCP servers, tools, credentials, CI workflo
 
 ## Project status
 
-**Alpha (`v0.3.0`).** The offline graph builder, read-only importers (including external MCPMap inventories), 10 path queries, Ed25519 snapshot signing, Neo4j Cypher export, and text/JSON/SARIF/Markdown/HTML reports are implemented and tested.
+**Alpha (`v0.4.0`).** The graph builder, read-only importers (including external MCPMap inventories), read-only live Kubernetes RBAC collector, 10 path queries, Ed25519 snapshot signing, Neo4j Cypher export, and text/JSON/SARIF/Markdown/HTML reports are implemented and tested.
 
 - **44 nodes, 56 edges, 7 usage events** in the included demo snapshot
 - **10 / 10 built-in queries** produce explained findings on the demo
@@ -43,8 +43,9 @@ It is intentionally **offline and snapshot-based** in this release: it reads exp
   - AWS IAM (roles, trust policies, permission policies, resources)
   - Kubernetes RBAC (service accounts, roles, bindings, rule resources)
   - agent-preflight JSON reports (scanned agents, discovered MCP servers, findings)
-  - MCPMap inventories (`--mcpmap inventory.json`, `mcpmap.inventory/v1`): external MCP servers and tools, A2A agents and OAuth metadata resources, marked `internet_exposed` when MCPMap observed them reachable
+  - MCPMap inventories (`--mcpmap inventory.json`, `mcpmap.inventory/v1`): external MCP servers and tools, A2A agents and OAuth metadata resources, marked `internet_exposed` when MCPMap observed them reachable; entries whose URL exactly matches an existing internal MCP server/agent are correlated onto that node (`mcpmap_correlated: true`) so exposure flows through existing paths
   - Usage events (JSON/JSONL) for granted-vs-used analysis
+- **Collects Kubernetes RBAC live, read-only** (`aig collect k8s`): GET-only requests to the Kubernetes API for ClusterRoles, Roles, bindings and ServiceAccounts, emitted as a `--k8s` export; optional bearer token, token file and CA bundle.
 - **Expands wildcard policies** into explicit `Policy -> Resource` edges only within the matching provider and cluster scope.
 - **Runs 10 built-in path queries** for admin reach, secret reach, internet-exposed production paths, MCP production writes, CI admin, public trust, cross-account role assumption, dormant admin roles, unused sensitive credentials and credential blast radius.
 - **Explains every finding** with the exact node/edge path, edge-covered actions/flags, why it matters and how to remediate it.
@@ -107,6 +108,7 @@ Inspect the demo case inputs in [`examples/demo/`](examples/demo/):
 | Command | Purpose |
 |---|---|
 | `aig build` | Import exports into one graph, expand wildcards, save a deterministic snapshot |
+| `aig collect k8s` | Read-only GET collector for live Kubernetes RBAC + ServiceAccounts, writing a `--k8s` export |
 | `aig analyze <snapshot>` | Run queries, render a report, optionally verify a signature and gate CI |
 | `aig queries` | List built-in queries with IDs, default severity and descriptions |
 | `aig explain <snapshot> <finding-id>` | Show one finding's full path, edge evidence, explanation and fix |
@@ -270,7 +272,7 @@ agent-identity-graph/
 
 **Known limits (alpha):**
 
-- Inputs are **exported JSON**, not live cloud API calls. Exporters are the trust boundary; a full AWS collector is not included yet.
+- AWS, GitHub and Entra inputs are **exported JSON**, not live cloud API calls; exporters are the trust boundary and a full AWS/GitHub collector is not included yet. Kubernetes RBAC can be collected live read-only with `aig collect k8s` (GET requests only, 5-page list cap per resource, no writes).
 - AWS/GCP/Azure IAM evaluation is simplified: explicit `Allow` statements with `Action`/`Resource`, trust `Principal` and `Condition` capture; `Deny`, `NotAction`, `NotResource`, permission boundaries, SCPs and resource policies are not evaluated.
 - Role chaining is captured from `trust_policy` principals and explicit role references; service control policies and session policies are not modeled.
 - Kubernetes RBAC supports ServiceAccount/User/Group bindings, namespaced/cluster roles and wildcard resources; admission, Pod Security and workload manifests are not imported.
@@ -281,7 +283,7 @@ agent-identity-graph/
 
 **Roadmap:**
 
-- v0.4: collector scripts/connectors for live read-only AWS IAM, Kubernetes RBAC, GitHub org and Entra/Okta exports; JSONL usage import for CloudTrail.
+- v0.4: live read-only AWS IAM, GitHub org and Entra/Okta collectors; JSONL usage import for CloudTrail.
 - v0.5: Optional PostgreSQL-backed snapshot store, live Neo4j sync, OIDC SSO for a read-only web UI.
 - v0.6: least-privilege diff generation (Terraform/IAM policy proposals), unused-grant analysis at action/resource level, snapshot drift between builds.
 - Later: GCP IAM and Azure RBAC/Entra connectors, permission boundaries/SCPs, OPA/Rego-compiled query layer, Jira/Slack workflow integrations.

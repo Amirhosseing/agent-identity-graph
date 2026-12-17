@@ -297,6 +297,55 @@ func TestImportMCPMap(t *testing.T) {
 	}
 }
 
+func TestImportMCPMapCorrelatesByURL(t *testing.T) {
+	g := model.NewGraph()
+	g.AddNode(model.Node{ID: "mcp:docs", Type: model.TypeMCPServer, Name: "docs", Provider: "mcp", Attributes: map[string]any{"url": "https://mcp.example.test/mcp/"}})
+	g.AddNode(model.Node{ID: "agent:release-agent", Type: model.TypeAgent, Name: "release-agent", Provider: "mcp", Attributes: map[string]any{"url": "https://agent.example.test/.well-known/agent-card.json"}})
+	const inv = `{
+  "schema": "mcpmap.inventory/v1",
+  "assets": [
+    {"url": "https://mcp.example.test/mcp", "host": "mcp.example.test", "kind": "mcp", "state": "reachable",
+     "mcp": {"server_name": "docs", "unauthenticated": true, "tools": [{"name": "search_docs", "read_only_hint": true}]}},
+    {"url": "https://agent.example.test/.well-known/agent-card.json", "host": "agent.example.test", "kind": "a2a", "state": "reachable",
+     "a2a": {"name": "release-agent", "skills": ["deploy"]}},
+    {"url": "https://new.example.test/mcp", "host": "new.example.test", "kind": "mcp", "state": "candidate"}
+  ]
+}`
+	if err := ImportMCPMap(g, []byte(inv), "mcpmap:test.json"); err != nil {
+		t.Fatal(err)
+	}
+	docs := g.Node("mcp:docs")
+	if docs == nil || docs.Provider != "mcp" || !docs.InternetExposed || !docs.AttrBool("mcpmap_correlated") || !docs.AttrBool("mcpmap_unauthenticated") {
+		t.Errorf("correlated MCP node = %+v", docs)
+	}
+	if g.HasNode("mcp:mcpmap-https-mcp-example-test-mcp") {
+		t.Error("matching URL should reuse the internal node, not create an external duplicate")
+	}
+	if tool := g.Node("tool:docs/search-docs"); tool == nil {
+		t.Error("tool was not attached to correlated server slug")
+	}
+	foundEdge := false
+	for _, e := range g.Edges {
+		if e.From == "mcp:docs" && e.To == "tool:docs/search-docs" && e.Type == "exposes" {
+			foundEdge = true
+		}
+	}
+	if !foundEdge {
+		t.Error("missing exposes edge from correlated MCP node to tool")
+	}
+	agent := g.Node("agent:release-agent")
+	if agent == nil || !agent.InternetExposed || !agent.AttrBool("mcpmap_correlated") || agent.Name != "release-agent" || agent.Provider != "mcp" {
+		t.Errorf("correlated agent = %+v", agent)
+	}
+	if g.HasNode("agent:mcpmap-https-agent-example-test-well-known-agent-card-json") {
+		t.Error("matching A2A URL should reuse the internal agent node")
+	}
+	// Non-matching URL still becomes a separate external node.
+	if n := g.Node("mcp:mcpmap-https-new-example-test-mcp"); n == nil || n.InternetExposed {
+		t.Errorf("unmatched candidate node = %+v", n)
+	}
+}
+
 func TestSlugAndWorkflowID(t *testing.T) {
 	if got := Slug("  Release Agent (Prod) "); got != "release-agent-prod" {
 		t.Errorf("Slug = %q", got)

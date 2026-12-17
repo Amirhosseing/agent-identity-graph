@@ -3,6 +3,7 @@ package importer
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/Amirhosseing/agent-identity-graph/internal/model"
@@ -22,6 +23,29 @@ func ImportMCPMap(g *model.Graph, data []byte, source string) error {
 		return fmt.Errorf("unsupported MCPMap inventory schema %q (want mcpmap.inventory/v1)", inv.Schema)
 	}
 	addSource(g, source)
+	// Exact URL matches against already-imported internal MCP servers/agents are
+	// the only automatic correlation performed; otherwise external nodes keep
+	// their mcpmap- prefix and are never merged by display name alone.
+	mcpByURL := map[string][]string{}
+	agentByURL := map[string][]string{}
+	for id, n := range g.Nodes {
+		key := normalizeURL(n.AttrString("url"))
+		if key == "" {
+			continue
+		}
+		switch n.Type {
+		case model.TypeMCPServer:
+			mcpByURL[key] = append(mcpByURL[key], id)
+		case model.TypeAgent:
+			agentByURL[key] = append(agentByURL[key], id)
+		}
+	}
+	for k := range mcpByURL {
+		sort.Strings(mcpByURL[k])
+	}
+	for k := range agentByURL {
+		sort.Strings(agentByURL[k])
+	}
 	for _, a := range inv.Assets {
 		if strings.TrimSpace(a.URL) == "" && strings.TrimSpace(a.Host) == "" {
 			continue
@@ -45,7 +69,20 @@ func ImportMCPMap(g *model.Graph, data []byte, source string) error {
 				display = display + " (" + a.Host + ")"
 			}
 			mcpID := ID("mcp", "mcpmap-"+key)
+			targetID := mcpID
+			serverSlug := Slug("mcpmap-" + key)
+			correlated := false
+			if ids := mcpByURL[normalizeURL(a.URL)]; len(ids) > 0 {
+				targetID = ids[0]
+				correlated = true
+				if existing := g.Node(targetID); existing != nil && strings.TrimSpace(existing.Name) != "" {
+					serverSlug = Slug(existing.Name)
+				}
+			}
 			attrs := cloneAttrs(base)
+			if correlated {
+				attrs["mcpmap_correlated"] = true
+			}
 			if a.MCP != nil {
 				if a.MCP.ServerName != "" {
 					attrs["mcpmap_server_name"] = a.MCP.ServerName
@@ -65,14 +102,19 @@ func ImportMCPMap(g *model.Graph, data []byte, source string) error {
 				attrs["mcpmap_auth_required"] = a.MCP.AuthRequired
 				attrs["mcpmap_unauthenticated"] = a.MCP.Unauthenticated
 			}
-			g.AddNode(model.Node{
-				ID: mcpID, Type: model.TypeMCPServer, Name: display, Provider: "mcpmap",
-				InternetExposed: exposed, Source: source, Attributes: attrs,
-			})
+			if correlated {
+				g.AddNode(model.Node{
+					ID: targetID, Type: model.TypeMCPServer, InternetExposed: exposed, Source: source, Attributes: attrs,
+				})
+			} else {
+				g.AddNode(model.Node{
+					ID: mcpID, Type: model.TypeMCPServer, Name: display, Provider: "mcpmap",
+					InternetExposed: exposed, Source: source, Attributes: attrs,
+				})
+			}
 			if a.MCP == nil {
 				continue
 			}
-			serverSlug := Slug("mcpmap-" + key)
 			for _, t := range a.MCP.Tools {
 				toolName := strings.TrimSpace(t.Name)
 				if toolName == "" {
@@ -80,7 +122,7 @@ func ImportMCPMap(g *model.Graph, data []byte, source string) error {
 				}
 				read, write := false, false
 				toolAttrs := map[string]any{
-					"server":      mcpID,
+					"server":      targetID,
 					"mcpmap_url":  a.URL,
 					"description": t.Description,
 				}
@@ -106,7 +148,7 @@ func ImportMCPMap(g *model.Graph, data []byte, source string) error {
 					Provider: "mcpmap", Sensitivity: sensitivity, Source: source, Attributes: toolAttrs,
 				})
 				g.AddEdge(model.Edge{
-					From: mcpID, To: toolID, Type: "exposes", Read: read, Write: write,
+					From: targetID, To: toolID, Type: "exposes", Read: read, Write: write,
 					Evidence: fmt.Sprintf("MCPMap observed tool %q on %s", toolName, a.URL), Source: source,
 				})
 			}
@@ -138,10 +180,16 @@ func ImportMCPMap(g *model.Graph, data []byte, source string) error {
 					attrs["mcpmap_security_requirements"] = a.A2A.SecurityRequirements
 				}
 			}
-			g.AddNode(model.Node{
-				ID: ID("agent", "mcpmap-"+key), Type: model.TypeAgent, Name: display, Provider: "mcpmap",
-				InternetExposed: exposed, Source: source, Attributes: attrs,
-			})
+			attrs["mcpmap_url"] = a.URL
+			if ids := agentByURL[normalizeURL(a.URL)]; len(ids) > 0 {
+				attrs["mcpmap_correlated"] = true
+				g.AddNode(model.Node{ID: ids[0], Type: model.TypeAgent, InternetExposed: exposed, Source: source, Attributes: attrs})
+			} else {
+				g.AddNode(model.Node{
+					ID: ID("agent", "mcpmap-"+key), Type: model.TypeAgent, Name: display, Provider: "mcpmap",
+					InternetExposed: exposed, Source: source, Attributes: attrs,
+				})
+			}
 
 		case "oauth_metadata":
 			attrs := cloneAttrs(base)
@@ -216,6 +264,14 @@ func cloneAttrs(in map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+func normalizeURL(u string) string {
+	u = strings.TrimSpace(u)
+	if u == "" {
+		return ""
+	}
+	return strings.ToLower(strings.TrimRight(u, "/"))
 }
 
 func firstNonEmpty(values ...string) string {

@@ -6,10 +6,18 @@ All notable changes to Agent Identity Graph are documented here. The format foll
 
 ### Planned
 
-- Live read-only collector helpers (AWS IAM, Kubernetes RBAC, GitHub org, CloudTrail JSONL).
+- Live read-only collectors for AWS IAM, GitHub org and Entra/Okta; CloudTrail JSONL import.
 - Optional PostgreSQL snapshot store and live Neo4j synchronization.
 - Action/resource-level least-privilege diffs and transitive usage attribution.
 - GCP IAM, Entra ID/Okta and Vault policy importers.
+
+## [0.4.0] - 2026-12-17
+
+### Added
+
+- Read-only Kubernetes collector `aig collect k8s`: GET-only requests to the Kubernetes API for ClusterRoles, Roles, ClusterRoleBindings, RoleBindings and ServiceAccounts, emitted in the existing `--k8s` export schema. Supports `--api-url`, `--token`, `--token-file` (default in-cluster service account token when present), `--ca-cert`, cluster/environment/owner labels and bounded pagination (5 pages per list). No writes and no cloud credentials.
+- Automatic URL correlation in the MCPMap importer: when an external MCPMap asset URL exactly matches the `url` attribute of an existing internal `MCPServer`/`Agent` node (trailing slash/case-insensitive normalized), MCPMap exposure and parsed metadata are merged onto the internal node (`mcpmap_correlated: true`, `internet_exposed` for reachable assets) and tools/edges attach to it. Unmatched assets keep separate `mcpmap-`-prefixed nodes.
+- Collector and importer tests: RBAC mapping/sorting/authorization header/error paths, CLI collect → build → Cypher export, URL correlation vs unmatched separation, collision safety.
 
 ## [0.3.0] - 2026-12-17
 
@@ -56,7 +64,8 @@ Initial alpha release.
 - No persistent server, live Neo4j/PostgreSQL store or multi-user web UI in this release; Neo4j import is via an exported Cypher script.
 - Usage attribution is direct (principal-only), not transitive.
 
-[Unreleased]: https://github.com/Amirhosseing/agent-identity-graph/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Amirhosseing/agent-identity-graph/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.1.0

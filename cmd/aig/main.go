@@ -2,6 +2,7 @@
 package main
 
 import (
+	stdctx "context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Amirhosseing/agent-identity-graph/internal/analyze"
+	"github.com/Amirhosseing/agent-identity-graph/internal/collect"
 	"github.com/Amirhosseing/agent-identity-graph/internal/importer"
 	"github.com/Amirhosseing/agent-identity-graph/internal/model"
 	"github.com/Amirhosseing/agent-identity-graph/internal/report"
@@ -55,6 +57,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitOK
 	case "build":
 		return cmdBuild(rest, stdout, stderr)
+	case "collect":
+		return cmdCollect(rest, stdout, stderr)
 	case "analyze":
 		return cmdAnalyze(rest, stdout, stderr)
 	case "queries":
@@ -82,6 +86,7 @@ Usage:
 
 Commands:
   build      Build a signed-ready graph snapshot from read-only exports
+  collect    Read-only live collectors that emit existing export formats (k8s)
   analyze    Run built-in path queries against a snapshot and render findings
   queries    List built-in identity path queries
   export     Export a snapshot for Neo4j (Cypher) or canonical snapshot JSON
@@ -301,6 +306,69 @@ func cmdBuild(args []string, stdout, stderr io.Writer) int {
 	}
 	sum := g.Summarize()
 	fmt.Fprintf(stderr, "aig: built snapshot %s — %d nodes, %d edges, %d usage events from %d source(s)\n", *output, sum.Nodes, sum.Edges, sum.UsageEvents, len(g.Sources))
+	return exitOK
+}
+
+// ---------- collect ----------
+
+func cmdCollect(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "Usage: aig collect <collector> [flags]")
+		fmt.Fprintln(stderr, "Collectors: k8s (read-only Kubernetes RBAC + ServiceAccounts)")
+		return exitError
+	}
+	switch strings.ToLower(args[0]) {
+	case "k8s", "kubernetes":
+		return cmdCollectK8s(args[1:], stdout, stderr)
+	case "help", "--help", "-h":
+		fmt.Fprintln(stdout, "Usage: aig collect k8s [flags]")
+		return exitOK
+	default:
+		return fail(stderr, fmt.Errorf("unknown collector %q (available: k8s)", args[0]))
+	}
+}
+
+func cmdCollectK8s(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("collect k8s", stderr)
+	apiURL := fs.String("api-url", "", "Kubernetes API URL (default KUBERNETES_API or in-cluster https://kubernetes.default.svc)")
+	token := fs.String("token", "", "bearer token (prefer --token-file or KUBERNETES_TOKEN)")
+	tokenFile := fs.String("token-file", "", "file containing a bearer token (default in-cluster service account token when present)")
+	caCert := fs.String("ca-cert", "", "PEM CA bundle for the Kubernetes API")
+	cluster := fs.String("cluster", "cluster", "cluster name recorded in the export")
+	environment := fs.String("environment", "", "environment label recorded in the export")
+	owner := fs.String("owner", "", "owner label recorded in the export")
+	output := fs.String("output", "k8s-export.json", "output export path ('-' for stdout)")
+	fs.StringVar(output, "o", "k8s-export.json", "output export path (alias for --output)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig collect k8s [flags]")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) > 0 {
+		return fail(stderr, fmt.Errorf("collect k8s takes no positional arguments (got %q)", positional[0]))
+	}
+	data, warnings, err := collect.CollectK8s(stdctx.Background(), collect.K8sOptions{
+		APIURL: *apiURL, Token: *token, TokenFile: *tokenFile, CACertFile: *caCert,
+		Cluster: *cluster, Environment: *environment, Owner: *owner,
+	})
+	for _, w := range warnings {
+		fmt.Fprintln(stderr, "warning: "+w)
+	}
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if err := writeOutput(*output, string(data), stdout); err != nil {
+		return fail(stderr, err)
+	}
+	if *output != "" && *output != "-" {
+		fmt.Fprintf(stderr, "aig: wrote read-only Kubernetes RBAC export to %s\n", *output)
+	}
 	return exitOK
 }
 

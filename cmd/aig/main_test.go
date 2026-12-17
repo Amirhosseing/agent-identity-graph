@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -248,6 +250,57 @@ func TestBuildWithMCPMap(t *testing.T) {
 	}
 }
 
+func TestCollectK8sCLI(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer cli-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/apis/rbac.authorization.k8s.io/v1/clusterroles":
+			_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"cluster-admin"},"rules":[{"apiGroups":["*"],"resources":["*"],"verbs":["*"]}]}]}`))
+		case "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings":
+			_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"release-admin"},"roleRef":{"kind":"ClusterRole","name":"cluster-admin"},"subjects":[{"kind":"ServiceAccount","name":"release-agent","namespace":"prod"}]}]}`))
+		case "/apis/rbac.authorization.k8s.io/v1/roles", "/apis/rbac.authorization.k8s.io/v1/rolebindings", "/api/v1/serviceaccounts":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	exportPath := filepath.Join(dir, "k8s.json")
+	code, _, errOut := runCLI(t, "collect", "k8s", "--api-url", srv.URL, "--token", "cli-token", "--cluster", "prod-cluster", "--environment", "prod", "--owner", "platform", "-o", exportPath)
+	if code != 0 {
+		t.Fatalf("collect k8s code=%d stderr=%s", code, errOut)
+	}
+	snapPath := filepath.Join(dir, "snapshot.json")
+	code, _, errOut = runCLI(t, "build", "--k8s", exportPath, "--generated-at", "2026-12-17T00:00:00Z", "-o", snapPath)
+	if code != 0 {
+		t.Fatalf("build from collected k8s code=%d stderr=%s", code, errOut)
+	}
+	code, out, errOut := runCLI(t, "export", snapPath, "--format", "cypher")
+	if code != 0 {
+		t.Fatalf("export code=%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, "role:k8s:prod-cluster:cluster:cluster-admin") {
+		t.Errorf("collected RBAC role missing from graph:\n%s", out)
+	}
+	if code, _, _ := runCLI(t, "collect"); code != exitError {
+		t.Errorf("collect without subcommand exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "collect", "nope"); code != exitError {
+		t.Errorf("collect unknown exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "collect", "k8s", "--api-url", srv.URL, "--token", "cli-token", "extra"); code != exitError {
+		t.Errorf("collect k8s positional exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "collect", "k8s", "--api-url", srv.URL, "-o", filepath.Join(dir, "denied.json")); code != exitError {
+		t.Errorf("collect k8s unauthorized exit = %d", code)
+	}
+}
+
 func TestExport(t *testing.T) {
 	snap := demo("snapshot.json")
 	code, out, errOut := runCLI(t, "export", snap, "--format", "cypher")
@@ -304,7 +357,7 @@ func TestUsageErrors(t *testing.T) {
 	if code, _, _ := runCLI(t, "analyze", "missing.json"); code != exitError {
 		t.Errorf("missing snapshot exit = %d", code)
 	}
-	if code, out, _ := runCLI(t, "version"); code != 0 || !strings.Contains(out, "aig 0.3.0") {
+	if code, out, _ := runCLI(t, "version"); code != 0 || !strings.Contains(out, "aig 0.4.0") {
 		t.Errorf("version output: %q", out)
 	}
 	if code, out, _ := runCLI(t, "help"); code != 0 || !strings.Contains(out, "aig build") {
