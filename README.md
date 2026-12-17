@@ -1,0 +1,300 @@
+# Agent Identity Graph (`aig`)
+
+**See what your AI agents can reach — and why.**
+
+Agent Identity Graph maps AI agents, MCP servers, tools, credentials, CI workflows, service accounts, cloud roles, policies and resources into one directed graph, then runs path queries to show administrative reach, secret access, internet-exposed production paths, cross-account trust chains and dormant privilege.
+
+[![CI](https://github.com/Amirhosseing/agent-identity-graph/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirhosseing/agent-identity-graph/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Go 1.27.5+](https://img.shields.io/badge/Go-1.27.5%2B-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#project-status)
+
+```text
+[CRITICAL] AIG-001  Agent can reach an administrative role
+  id: AIG-001-6d0a4041
+  path: Agent release-agent --[uses]--> Workflow release.yml --[assumes]--> Role partner-admin
+  Agent "release-agent" can reach administrative role "partner-admin"
+  why: The graph contains a 2-hop path from agent "release-agent" to role
+       "partner-admin", which has an administrative policy (wildcard action
+       or iam:*). Any agent, MCP server, workflow or credential on this path
+       inherits administrative blast radius.
+  fix: Remove the administrative policy from the role, scope permissions to
+       the resources the agent actually needs, and rotate any credential on
+       the path.
+```
+
+## Project status
+
+**Alpha (`v0.1.0`).** The offline graph builder, read-only importers, 10 path queries, Ed25519 snapshot signing, and text/JSON/SARIF/Markdown/HTML reports are implemented and tested.
+
+- **44 nodes, 56 edges, 7 usage events** in the included demo snapshot
+- **10 / 10 built-in queries** produce explained findings on the demo
+- **22 demo findings**: 13 critical, 6 high, 3 medium
+- Ed25519 snapshot sign/verify, tamper detection and verified analysis
+- Unit, integration and CLI tests across importer, model, analysis, report, snapshot and CLI layers
+
+It is intentionally **offline and snapshot-based** in this release: it reads exported JSON, does not call cloud APIs, does not store secrets, and does not run an always-on server. See [Limits and roadmap](#limits-and-roadmap).
+
+## What it does
+
+- **Builds one identity graph** from read-only exports:
+  - GitHub/agent manifests (agents, MCP servers, tools, workflows, credentials, grants)
+  - AWS IAM (roles, trust policies, permission policies, resources)
+  - Kubernetes RBAC (service accounts, roles, bindings, rule resources)
+  - agent-preflight JSON reports (scanned agents, discovered MCP servers, findings)
+  - Usage events (JSON/JSONL) for granted-vs-used analysis
+- **Expands wildcard policies** into explicit `Policy -> Resource` edges only within the matching provider and cluster scope.
+- **Runs 10 built-in path queries** for admin reach, secret reach, internet-exposed production paths, MCP production writes, CI admin, public trust, cross-account role assumption, dormant admin roles, unused sensitive credentials and credential blast radius.
+- **Explains every finding** with the exact node/edge path, edge-covered actions/flags, why it matters and how to remediate it.
+- **Compares granted vs used** access using usage events; identifies dormant admin roles and unused sensitive credentials.
+- **Signs and verifies snapshots** with Ed25519, and refuses verified analysis when the snapshot changed.
+- **Renders reports** as text, JSON, SARIF 2.1.0, Markdown and self-contained HTML.
+- **Treats exported inputs as untrusted data:** no cloud calls, no command execution, no telemetry, and no secrets required.
+
+## Quick start
+
+Requires Go 1.27.5+.
+
+```sh
+git clone https://github.com/Amirhosseing/agent-identity-graph.git
+cd agent-identity-graph
+
+# Build
+go build -o bin/aig ./cmd/aig
+
+# Validate the repo, demo snapshot and query coverage
+./bin/aig doctor
+
+# Run unit/integration tests
+go test ./...
+
+# Build the demo snapshot yourself (deterministic output)
+./bin/aig build \
+  --github examples/demo/github.json \
+  --aws examples/demo/aws.json \
+  --k8s examples/demo/k8s.json \
+  --agent-preflight examples/demo/agent-preflight-report.json \
+  --usage examples/demo/usage.json \
+  --generated-at 2026-12-17T00:00:00Z \
+  -o snapshot.json
+
+# Analyze
+./bin/aig analyze snapshot.json --fail-on none
+./bin/aig analyze snapshot.json --out html --output report.html --fail-on none
+./bin/aig analyze snapshot.json --out sarif --output aig.sarif --fail-on high
+
+# Explain one finding (IDs come from analyze --out json)
+./bin/aig explain snapshot.json AIG-001-6d0a4041
+```
+
+On Windows PowerShell, use `.\bin\aig.exe`.
+
+Inspect the demo case inputs in [`examples/demo/`](examples/demo/):
+
+| File | Purpose |
+|---|---|
+| [github.json](examples/demo/github.json) | Org `acme`, three agents, two MCP servers, CI workflows, credentials and grants |
+| [aws.json](examples/demo/aws.json) | Two AWS accounts, five roles, trust policies, permission policies and resources |
+| [k8s.json](examples/demo/k8s.json) | Production cluster, release-agent service account, namespace admin role |
+| [agent-preflight-report.json](examples/demo/agent-preflight-report.json) | Agent/MCP configuration findings from `agent-preflight` |
+| [usage.json](examples/demo/usage.json) | Seven observed access events used for dormant/unused analysis |
+| [snapshot.json](examples/demo/snapshot.json) | Deterministic built snapshot committed for docs, tests and `aig doctor` |
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `aig build` | Import exports into one graph, expand wildcards, save a deterministic snapshot |
+| `aig analyze <snapshot>` | Run queries, render a report, optionally verify a signature and gate CI |
+| `aig queries` | List built-in queries with IDs, default severity and descriptions |
+| `aig explain <snapshot> <finding-id>` | Show one finding's full path, edge evidence, explanation and fix |
+| `aig snapshot keygen` | Generate an Ed25519 private/public key pair (PEM) |
+| `aig snapshot sign` / `verify` | Create or verify a detached signature over a snapshot file |
+| `aig snapshot hash` / `inspect` | Print the SHA-256 digest or a summary of a snapshot |
+| `aig doctor` | Validate the demo snapshot, run all queries and require demo coverage 10/10 |
+| `aig version` | Print version, commit and build date |
+
+Flags may appear before or after positional arguments: `aig analyze snapshot.json --out json` and `aig analyze --out json snapshot.json` both work.
+
+### Exit codes
+
+| Code | Meaning |
+|---:|---|
+| `0` | Success |
+| `1` | Usage/runtime error, verification failure, unknown finding, or missing required input |
+| `2` | `analyze` findings met the `--fail-on` threshold (default `high`) |
+
+Use `--fail-on none` to always exit `0` after a successful scan.
+
+## Built-in queries
+
+| ID | Default severity | Query | What fires it |
+|---|---|---|---|
+| AIG-001 | critical | Agent can reach an administrative role | Agent → … → Role with wildcard/`iam:*` policy |
+| AIG-002 | high (critical for prod critical) | Agent can reach a secret or sensitive resource | Agent → … → secret/database/key or high/critical resource |
+| AIG-003 | critical | Internet-exposed agent or MCP server can reach production | Internet-exposed Agent/MCPServer → … → production Resource |
+| AIG-004 | high | MCP server has write access to production | MCPServer → … → production Resource via a write/admin edge |
+| AIG-005 | critical | CI workflow can assume an administrative role | Workflow → … → admin Role |
+| AIG-006 | critical | Publicly trusted principal can reach production | Unconstrained public Identity → … → production Resource |
+| AIG-007 | high | Role can assume a role in another account | `can_assume` chain between roles with different accounts |
+| AIG-008 | medium | Dormant administrative role | Admin Role with no usage events (marked `unused`) |
+| AIG-009 | medium | Sensitive credential is never used | Sensitive Credential with no usage events (marked `unused`) |
+| AIG-010 | high | Credential can reach an administrative role | Credential → … → admin Role |
+
+Path queries are explained in [docs/queries.md](docs/queries.md). Each finding includes:
+
+- deterministic `id` (`AIG-001-<8 hex>` hash of rule + path nodes)
+- `rule_id`, `title`, `severity`, `summary`, `explanation`, `remediation`, `tags`
+- `start`, `target`, `unused` (for dormant findings)
+- `steps[]` with node IDs, types, names, environment, edge type, actions, evidence and write/admin/public flags
+
+When multiple paths reach the same rule/start/target, `analyze` keeps the **shortest** path; this keeps reports readable while preserving blast-radius coverage. The HTML report includes every finding's path and remediation.
+
+## Snapshot signing and trusted analysis
+
+Ed25519 keys and detached signatures provide snapshot integrity and provenance across machines and CI.
+
+```sh
+# 1. Generate keys (private key is written with mode 0600 on Unix)
+aig snapshot keygen --private aig-private.pem --public aig-public.pem
+
+# 2. Sign a snapshot (writes snapshot.json.sig by default)
+aig snapshot sign snapshot.json --key aig-private.pem
+
+# 3. Verify independently
+aig snapshot verify snapshot.json --key aig-public.pem
+
+# 4. Analyze only if the signature is valid
+aig analyze snapshot.json --public-key aig-public.pem --sig snapshot.json.sig \
+  --out sarif --output aig.sarif --fail-on high
+
+# Optional: pin signed_at for reproducible signatures in tests
+aig snapshot sign snapshot.json --key aig-private.pem --signed-at 2026-12-17T01:02:03Z
+```
+
+If `--public-key` is given without `--sig`, `analyze` uses `<snapshot>.sig`. Verification checks the file hash, key ID and Ed25519 signature **before** parsing the snapshot. Tampering with a single byte fails verification with a hash mismatch. Keep private keys offline or in a secret manager; distribute only the public key.
+
+## Input formats
+
+`aig build` takes repeatable flags; each input is JSON (JSONL for usage). See [docs/input-formats.md](docs/input-formats.md) for the complete schema and examples.
+
+```sh
+aig build \
+  --github exports/github.json \
+  --aws exports/aws.json \
+  --k8s exports/k8s.json \
+  --agent agent-manifest.json \
+  --agent-preflight exports/agent-preflight.json \
+  --usage exports/usage.jsonl \
+  -o snapshot.json
+```
+
+| Flag | Input | Main content |
+|---|---|---|
+| `--github` | GitHub/agent export | `org`, `agents`, `mcp_servers`, `workflows`, `credentials` |
+| `--agent` | Agent/MCP manifest | Same sections (`agents`, `mcp_servers`, `credentials`); no workflows required |
+| `--aws` | AWS IAM export | `account_id`, `resources`, `roles` with `trust_policy` and inline `policies` |
+| `--k8s` | Kubernetes RBAC export | `cluster`, `environment`, `service_accounts`, `roles`, `bindings` |
+| `--agent-preflight` | agent-preflight JSON report | `target`, `files`, `summary`, `findings` (creates Agent and MCP nodes) |
+| `--usage` | Usage events | `{"events":[{"principal","action","resource","timestamp"}]}` or JSON array/JSONL |
+
+Usage events are imported **after** wildcard expansion so that ARN, bare role name and credential references resolve against the final graph. Usage events with CloudTrail-style assumed-role ARNs and resource ARNs are normalized to canonical node IDs.
+
+## How it works
+
+```text
+GitHub / agent manifest ─┐
+AWS IAM export ──────────┤
+Kubernetes RBAC export ──┼──► Read-only importers ──► Graph nodes + typed edges
+agent-preflight report ──┤                              │
+agent / MCP manifest ────┘                              ▼
+                                             Wildcard policy expansion
+                                                         │
+Usage events (JSON/JSONL) ──► granted-vs-used ◄──────────┤
+                                                         ▼
+                                              Deterministic snapshot JSON
+                                                         │
+                               ┌─────────────────────────┼─────────────────────────┐
+                               ▼                         ▼                         ▼
+                     Ed25519 sign/verify       10 path-query analyses      HTML / SARIF reports
+```
+
+The engine, graph model and ID conventions are documented in [docs/graph-model.md](docs/graph-model.md).
+
+## Example: what the demo shows
+
+The demo models a realistic agentic platform with several intentional identity failures:
+
+- `release-agent` reaches `partner-admin` through `release.yml` and reaches the K8s `agent-namespace-admin` role through its service account.
+- `support-triage-agent` is internet-exposed and holds a token that reaches the critical `prod-customer-db`.
+- `prod-emergency-admin` is an **unused admin role publicly trusted by `Principal: "*"`**, producing five `AIG-006` findings across production resources.
+- `partner-admin` (account `222233334444`) is reachable from `cross-account-ops` (account `111122223333`).
+- `legacy-admin-key` maps to `partner-admin`.
+- `mcp-docs-token` is sensitive and unused.
+- `dev-assistant` only reaches a low-sensitivity dev bucket and produces no findings.
+
+Run `aig analyze examples/demo/snapshot.json --fail-on none` to see all 22 findings and their paths.
+
+## Rego policy pack
+
+[`policies/aig.rego`](policies/aig.rego) is an external OPA policy pack for node-level CI invariants over snapshots: admin roles, unconstrained public principals and dormant sensitive credentials.
+
+```sh
+opa eval -d policies/aig.rego -i examples/demo/snapshot.json 'data.aig.violations' --format pretty
+```
+
+The policy pack is verified with OPA **1.23.3** and returns 5 violations on the demo. It complements the native graph path queries; see [policies/README.md](policies/README.md).
+
+## Project layout
+
+```text
+agent-identity-graph/
+├── cmd/aig/                    # CLI
+├── internal/
+│   ├── model/                  # node/edge/snapshot types, graph operations, action classification
+│   ├── importer/               # GitHub, agent, AWS, Kubernetes, agent-preflight, usage importers
+│   ├── analyze/                # 10 path queries, path DFS, findings, explanations
+│   ├── report/                 # text, JSON, SARIF, Markdown, HTML renderers
+│   ├── snapshot/               # deterministic save/load, hash, Ed25519 keygen/sign/verify
+│   └── version/
+├── policies/aig.rego           # external OPA policy pack
+├── examples/demo/              # read-only exports + deterministic snapshot
+├── docs/                       # graph model, input formats, queries, threat model
+└── .github/workflows/ci.yml
+```
+
+## Limits and roadmap
+
+**Known limits (alpha):**
+
+- Inputs are **exported JSON**, not live cloud API calls. Exporters are the trust boundary; a full AWS collector is not included yet.
+- AWS/GCP/Azure IAM evaluation is simplified: explicit `Allow` statements with `Action`/`Resource`, trust `Principal` and `Condition` capture; `Deny`, `NotAction`, `NotResource`, permission boundaries, SCPs and resource policies are not evaluated.
+- Role chaining is captured from `trust_policy` principals and explicit role references; service control policies and session policies are not modeled.
+- Kubernetes RBAC supports ServiceAccount/User/Group bindings, namespaced/cluster roles and wildcard resources; admission, Pod Security and workload manifests are not imported.
+- Usage data is batch ETL, not streaming; a role is "used" only if a usage event names it as `principal`.
+- No persistent server, SQL/Neo4j graph store or multi-user web UI in `v0.1.0`; reports are static HTML/JSON/SARIF.
+- Heuristic path queries can produce multiple findings per resource (for example a wildcard admin role reaching every production resource). Findings are investigative leads, not proof of exploitability.
+
+**Roadmap:**
+
+- v0.2: collector scripts/connectors for live read-only AWS IAM, Kubernetes RBAC, GitHub org and Entra/Okta exports; JSONL usage import for CloudTrail.
+- v0.3: Neo4j/Cypher export, optional PostgreSQL-backed snapshot store, OIDC SSO for a read-only web UI.
+- v0.4: least-privilege diff generation (Terraform/IAM policy proposals), unused-grant analysis at action/resource level, snapshot drift between builds.
+- Later: GCP IAM and Azure RBAC/Entra connectors, permission boundaries/SCPs, OPA/Rego-compiled query layer, Jira/Slack workflow integrations.
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes.
+
+## Security and authorized use
+
+- Agent Identity Graph is intended for **authorized security review** of identities, configurations and telemetry you are allowed to analyze.
+- Snapshots and findings reveal sensitive infrastructure details. Treat them as confidential; do not commit real snapshots to public repos.
+- Report issues privately per [SECURITY.md](SECURITY.md).
+- Read [docs/threat-model.md](docs/threat-model.md) before deploying snapshots in CI or storing findings.
+
+## Contributing
+
+Contributions are welcome: new importers, path queries, report formats, IAM/Kubernetes semantics, docs and tests. Read [CONTRIBUTING.md](CONTRIBUTING.md), run `go test ./...` and `aig doctor`, and open a focused pull request.
+
+## License
+
+[Apache License 2.0](LICENSE).

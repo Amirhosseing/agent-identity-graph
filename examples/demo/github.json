@@ -1,0 +1,158 @@
+{
+  "org": "acme",
+  "agents": [
+    {
+      "name": "release-agent",
+      "harness": "claude-code",
+      "repo": "acme/agent-platform",
+      "owner": "platform",
+      "environment": "prod",
+      "internet_exposed": false,
+      "description": "Prepares and deploys platform releases.",
+      "mcp_servers": ["mcp:docs"],
+      "credentials": ["credential:aws-prod-deploy", "credential:github-app-release"],
+      "workflows": ["workflow:acme/agent-platform:release.yml"]
+    },
+    {
+      "name": "support-triage-agent",
+      "harness": "openai-agents",
+      "repo": "acme/support",
+      "owner": "support",
+      "environment": "prod",
+      "internet_exposed": true,
+      "description": "Answers customer tickets through a public web widget.",
+      "mcp_servers": ["mcp:support"],
+      "credentials": ["credential:support-mcp-token"]
+    },
+    {
+      "name": "dev-assistant",
+      "harness": "codex",
+      "repo": "acme/devtools",
+      "owner": "developer-experience",
+      "environment": "dev",
+      "description": "Developer workstation coding assistant.",
+      "credentials": ["credential:dev-readonly"]
+    }
+  ],
+  "mcp_servers": [
+    {
+      "name": "docs",
+      "transport": "stdio",
+      "auth": "none",
+      "owner": "platform",
+      "environment": "prod",
+      "internet_exposed": false,
+      "description": "Internal documentation tools used by release-agent.",
+      "tools": [
+        {"name": "search", "read_only": true, "description": "Search internal documentation"},
+        {"name": "write_docs", "write": true, "description": "Create or update documentation"}
+      ],
+      "credentials": ["credential:mcp-docs-token"]
+    },
+    {
+      "name": "support",
+      "transport": "http",
+      "url": "http://support-mcp.acme.example",
+      "auth": "none",
+      "owner": "support",
+      "environment": "prod",
+      "internet_exposed": true,
+      "description": "Customer support MCP endpoint reachable from the public widget.",
+      "tools": [
+        {"name": "lookup_customer", "read_only": true, "description": "Look up a customer record"},
+        {"name": "issue_refund", "write": true, "description": "Issue a refund"}
+      ],
+      "credentials": ["credential:support-mcp-token"]
+    }
+  ],
+  "workflows": [
+    {
+      "name": "release.yml",
+      "repo": "acme/agent-platform",
+      "owner": "platform",
+      "environment": "prod",
+      "triggers": ["push"],
+      "oidc": true,
+      "permissions": {"contents": "read", "id-token": "write"},
+      "assumes_roles": ["role:aws:prod-deploy", "role:aws:partner-admin"]
+    },
+    {
+      "name": "nightly.yml",
+      "repo": "acme/agent-platform",
+      "owner": "platform",
+      "environment": "dev",
+      "triggers": ["schedule"],
+      "oidc": true,
+      "permissions": {"contents": "read", "id-token": "write"},
+      "assumes_roles": ["role:aws:dev-readonly"]
+    }
+  ],
+  "credentials": [
+    {
+      "name": "aws-prod-deploy",
+      "kind": "aws-access-key",
+      "provider": "aws",
+      "owner": "platform",
+      "environment": "prod",
+      "scope": "deploy",
+      "maps_to": "role:aws:prod-deploy",
+      "sensitive": true
+    },
+    {
+      "name": "github-app-release",
+      "kind": "github-app",
+      "provider": "github",
+      "owner": "platform",
+      "environment": "prod",
+      "scope": "contents:write",
+      "grants": [
+        {"resource": "resource:github:acme/agent-platform", "actions": ["contents:write", "pull_requests:write"]}
+      ],
+      "sensitive": true
+    },
+    {
+      "name": "mcp-docs-token",
+      "kind": "api-token",
+      "provider": "custom",
+      "owner": "platform",
+      "environment": "prod",
+      "scope": "s3:GetObject, s3:PutObject",
+      "grants": [
+        {"resource": "resource:aws:prod-docs-bucket", "actions": ["s3:GetObject", "s3:PutObject"]}
+      ],
+      "sensitive": true
+    },
+    {
+      "name": "support-mcp-token",
+      "kind": "api-token",
+      "provider": "custom",
+      "owner": "support",
+      "environment": "prod",
+      "scope": "crm:read, rds:export",
+      "grants": [
+        {"resource": "resource:aws:prod-customer-db", "actions": ["rds:DescribeDBInstances", "rds:StartExportTask"]}
+      ],
+      "sensitive": true
+    },
+    {
+      "name": "dev-readonly",
+      "kind": "aws-access-key",
+      "provider": "aws",
+      "owner": "developer-experience",
+      "environment": "dev",
+      "scope": "readonly",
+      "maps_to": "role:aws:dev-readonly",
+      "sensitive": false
+    },
+    {
+      "name": "legacy-admin-key",
+      "kind": "aws-access-key",
+      "provider": "aws",
+      "owner": "platform",
+      "environment": "prod",
+      "scope": "legacy partner automation",
+      "maps_to": "role:aws:partner-admin",
+      "sensitive": true
+    }
+  ]
+}

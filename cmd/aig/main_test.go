@@ -1,0 +1,236 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func demo(name string) string {
+	return filepath.Join("..", "..", "examples", "demo", name)
+}
+
+func runCLI(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errBuf bytes.Buffer
+	code := run(args, &out, &errBuf)
+	return code, out.String(), errBuf.String()
+}
+
+func buildDemo(t *testing.T, outPath string) {
+	t.Helper()
+	code, _, errOut := runCLI(t,
+		"build",
+		"--github", demo("github.json"),
+		"--aws", demo("aws.json"),
+		"--k8s", demo("k8s.json"),
+		"--agent-preflight", demo("agent-preflight-report.json"),
+		"--usage", demo("usage.json"),
+		"--generated-at", "2026-12-17T00:00:00Z",
+		"-o", outPath,
+	)
+	if code != 0 {
+		t.Fatalf("build failed: code=%d stderr=%s", code, errOut)
+	}
+}
+
+func TestBuildAnalyzeExplainDoctor(t *testing.T) {
+	dir := t.TempDir()
+	snap1 := filepath.Join(dir, "snap1.json")
+	snap2 := filepath.Join(dir, "snap2.json")
+	buildDemo(t, snap1)
+	buildDemo(t, snap2)
+	b1, _ := os.ReadFile(snap1)
+	b2, _ := os.ReadFile(snap2)
+	if string(b1) != string(b2) {
+		t.Fatal("build is not deterministic with fixed --generated-at")
+	}
+
+	// Default fail-on=high exits 2 on the demo.
+	code, _, _ := runCLI(t, "analyze", snap1)
+	if code != exitFindings {
+		t.Fatalf("default analyze exit = %d, want %d", code, exitFindings)
+	}
+	code, out, errOut := runCLI(t, "analyze", snap1, "--out", "json", "--fail-on", "none")
+	if code != 0 {
+		t.Fatalf("analyze code=%d stderr=%s", code, errOut)
+	}
+	var rep struct {
+		Schema   string `json:"schema"`
+		Nodes    int    `json:"nodes"`
+		Edges    int    `json:"edges"`
+		Queries  int    `json:"queries_run"`
+		Findings []struct {
+			ID       string `json:"id"`
+			RuleID   string `json:"rule_id"`
+			Severity string `json:"severity"`
+			Title    string `json:"title"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("invalid analyze JSON: %v", err)
+	}
+	if rep.Schema != "agent-identity-graph.report/v1" || rep.Nodes != 44 || rep.Edges != 56 || rep.Queries != 10 || len(rep.Findings) != 22 {
+		t.Fatalf("unexpected analyze report: schema=%s nodes=%d edges=%d queries=%d findings=%d", rep.Schema, rep.Nodes, rep.Edges, rep.Queries, len(rep.Findings))
+	}
+	findingID := rep.Findings[0].ID
+	var publicID string
+	for _, f := range rep.Findings {
+		if f.RuleID == "AIG-006" {
+			publicID = f.ID
+		}
+	}
+	if publicID == "" {
+		t.Fatal("no AIG-006 finding in JSON report")
+	}
+
+	// Query filter.
+	code, out, errOut = runCLI(t, "analyze", snap1, "--query", "AIG-006", "--out", "json", "--fail-on", "none")
+	if code != 0 {
+		t.Fatalf("filtered analyze code=%d stderr=%s", code, errOut)
+	}
+	var filtered struct {
+		Findings []any `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(out), &filtered); err != nil || len(filtered.Findings) != 5 {
+		t.Fatalf("filtered findings = %d, err=%v", len(filtered.Findings), err)
+	}
+
+	// Other formats and output files.
+	for _, format := range []string{"sarif", "html", "markdown", "text"} {
+		code, out, errOut = runCLI(t, "analyze", snap1, "--out", format, "--fail-on", "none")
+		if code != 0 {
+			t.Errorf("%s analyze code=%d stderr=%s", format, code, errOut)
+		}
+		if format == "sarif" && !strings.Contains(out, `"version": "2.1.0"`) {
+			t.Errorf("SARIF missing version")
+		}
+		if format == "html" && !strings.Contains(out, "<!doctype html>") {
+			t.Errorf("HTML missing doctype")
+		}
+	}
+	htmlPath := filepath.Join(dir, "report.html")
+	code, _, errOut = runCLI(t, "analyze", snap1, "--out", "html", "--output", htmlPath, "--fail-on", "none")
+	if code != 0 {
+		t.Fatalf("html file output code=%d stderr=%s", code, errOut)
+	}
+	if data, err := os.ReadFile(htmlPath); err != nil || !strings.Contains(string(data), "Agent Identity") {
+		t.Errorf("HTML file not written")
+	}
+
+	// Explain known and unknown findings.
+	code, out, errOut = runCLI(t, "explain", snap1, findingID)
+	if code != 0 || !strings.Contains(out, "Path (") || !strings.Contains(out, "Why:") || !strings.Contains(out, "Remediation:") {
+		t.Errorf("explain code=%d stderr=%s out=%s", code, errOut, out)
+	}
+	code, out, _ = runCLI(t, "explain", snap1, publicID, "--json")
+	if code != 0 || !strings.Contains(out, `"rule_id": "AIG-006"`) {
+		t.Errorf("explain JSON failed: code=%d out=%s", code, out)
+	}
+	code, _, _ = runCLI(t, "explain", snap1, "AIG-006-00000000")
+	if code != exitError {
+		t.Errorf("unknown finding exit = %d, want %d", code, exitError)
+	}
+
+	// Queries.
+	code, out, _ = runCLI(t, "queries")
+	if code != 0 || !strings.Contains(out, "AIG-010") || !strings.Contains(out, "10 built-in path queries") {
+		t.Errorf("queries output:\n%s", out)
+	}
+	code, out, _ = runCLI(t, "queries", "--json")
+	var qs []map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &qs) != nil || len(qs) != 10 {
+		t.Errorf("queries --json bad: code=%d", code)
+	}
+
+	// Doctor, inspect, hash.
+	code, out, errOut = runCLI(t, "doctor", "--snapshot", snap1)
+	if code != 0 || !strings.Contains(out, "query coverage on demo: 10/10") || !strings.Contains(out, "status:     OK") {
+		t.Errorf("doctor code=%d stderr=%s\n%s", code, errOut, out)
+	}
+	code, out, _ = runCLI(t, "snapshot", "inspect", snap1, "--json")
+	var insp struct {
+		Summary struct {
+			Nodes int `json:"nodes"`
+			Edges int `json:"edges"`
+		} `json:"summary"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &insp) != nil || insp.Summary.Nodes != 44 || insp.Summary.Edges != 56 {
+		t.Errorf("inspect output: %s", out)
+	}
+	code, out, _ = runCLI(t, "snapshot", "hash", snap1)
+	if code != 0 || len(strings.TrimSpace(out)) != 64 {
+		t.Errorf("hash output = %q (code %d)", out, code)
+	}
+}
+
+func TestSignVerifyAndVerifiedAnalyze(t *testing.T) {
+	dir := t.TempDir()
+	snap := filepath.Join(dir, "snapshot.json")
+	buildDemo(t, snap)
+	priv := filepath.Join(dir, "priv.pem")
+	pub := filepath.Join(dir, "pub.pem")
+	code, out, errOut := runCLI(t, "snapshot", "keygen", "--private", priv, "--public", pub)
+	if code != 0 || !strings.Contains(out, "ed25519:") {
+		t.Fatalf("keygen code=%d stderr=%s out=%s", code, errOut, out)
+	}
+	if code, _, _ = runCLI(t, "snapshot", "keygen", "--private", priv, "--public", pub); code != exitError {
+		t.Errorf("keygen overwrite should fail without --force")
+	}
+	code, out, errOut = runCLI(t, "snapshot", "sign", snap, "--key", priv, "--signed-at", "2026-12-17T01:02:03Z")
+	if code != 0 || !strings.Contains(out, "signed ") {
+		t.Fatalf("sign code=%d stderr=%s out=%s", code, errOut, out)
+	}
+	code, out, errOut = runCLI(t, "snapshot", "verify", snap, "--key", pub)
+	if code != 0 || !strings.Contains(out, "OK:") {
+		t.Fatalf("verify code=%d stderr=%s out=%s", code, errOut, out)
+	}
+	// analyze verifies automatically when --public-key is set and --sig omitted.
+	code, _, errOut = runCLI(t, "analyze", snap, "--public-key", pub, "--query", "AIG-006")
+	if code != exitFindings {
+		t.Errorf("verified analyze exit = %d stderr=%s, want %d", code, errOut, exitFindings)
+	}
+	// Tamper with the snapshot: both verify and verified analyze must fail.
+	data, _ := os.ReadFile(snap)
+	tampered := append(data, []byte(" ")...)
+	if err := os.WriteFile(snap, tampered, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, _ = runCLI(t, "snapshot", "verify", snap, "--key", pub)
+	if code != exitError {
+		t.Errorf("tampered verify exit = %d, want %d", code, exitError)
+	}
+	code, _, _ = runCLI(t, "analyze", snap, "--public-key", pub, "--fail-on", "none")
+	if code != exitError {
+		t.Errorf("tampered verified analyze exit = %d, want %d", code, exitError)
+	}
+	// --sig without --public-key is ambiguous and must error.
+	code, _, _ = runCLI(t, "analyze", snap, "--sig", snap+".sig")
+	if code != exitError {
+		t.Errorf("sig without public-key exit = %d", code)
+	}
+}
+
+func TestUsageErrors(t *testing.T) {
+	if code, _, _ := runCLI(t, "nope"); code != exitError {
+		t.Errorf("unknown command exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "build"); code != exitError {
+		t.Errorf("build without inputs exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "analyze"); code != exitError {
+		t.Errorf("analyze without snapshot exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "analyze", "missing.json"); code != exitError {
+		t.Errorf("missing snapshot exit = %d", code)
+	}
+	if code, out, _ := runCLI(t, "version"); code != 0 || !strings.Contains(out, "aig 0.1.0") {
+		t.Errorf("version output: %q", out)
+	}
+	if code, out, _ := runCLI(t, "help"); code != 0 || !strings.Contains(out, "aig build") {
+		t.Errorf("help output missing usage")
+	}
+}

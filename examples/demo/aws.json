@@ -1,0 +1,209 @@
+{
+  "account_id": "111122223333",
+  "resources": [
+    {
+      "name": "prod-artifacts-bucket",
+      "arn": "arn:aws:s3:::prod-artifacts-bucket",
+      "resource_type": "bucket",
+      "environment": "prod",
+      "owner": "platform",
+      "account": "111122223333",
+      "sensitivity": "high"
+    },
+    {
+      "name": "prod-config-secret",
+      "arn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:prod/config",
+      "resource_type": "secret",
+      "environment": "prod",
+      "owner": "platform",
+      "account": "111122223333",
+      "sensitivity": "critical"
+    },
+    {
+      "name": "prod-deploy-target",
+      "arn": "arn:aws:ecs:us-east-1:111122223333:service/prod-deploy-target",
+      "resource_type": "service",
+      "environment": "prod",
+      "owner": "platform",
+      "account": "111122223333",
+      "sensitivity": "high"
+    },
+    {
+      "name": "prod-docs-bucket",
+      "arn": "arn:aws:s3:::prod-docs-bucket",
+      "resource_type": "bucket",
+      "environment": "prod",
+      "owner": "platform",
+      "account": "111122223333",
+      "sensitivity": "medium"
+    },
+    {
+      "name": "prod-customer-db",
+      "arn": "arn:aws:rds:us-east-1:111122223333:db:prod-customer-db",
+      "resource_type": "database",
+      "environment": "prod",
+      "owner": "support",
+      "account": "111122223333",
+      "sensitivity": "critical"
+    },
+    {
+      "name": "dev-artifacts-bucket",
+      "arn": "arn:aws:s3:::dev-artifacts-bucket",
+      "resource_type": "bucket",
+      "environment": "dev",
+      "owner": "developer-experience",
+      "account": "111122223333",
+      "sensitivity": "low"
+    }
+  ],
+  "roles": [
+    {
+      "name": "prod-deploy",
+      "arn": "arn:aws:iam::111122223333:role/prod-deploy",
+      "account": "111122223333",
+      "environment": "prod",
+      "owner": "platform",
+      "trust_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {"AWS": "arn:aws:iam::111122223333:root"},
+            "Action": "sts:AssumeRole",
+            "Condition": {"StringEquals": {"aws:PrincipalTag/repo": "acme/agent-platform"}}
+          }
+        ]
+      },
+      "policies": [
+        {
+          "name": "prod-deploy-policy",
+          "document": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": ["s3:GetObject", "s3:PutObject", "ecs:DescribeServices", "ecs:UpdateService"],
+                "Resource": [
+                  "arn:aws:s3:::prod-artifacts-bucket",
+                  "arn:aws:ecs:us-east-1:111122223333:service/prod-deploy-target"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "prod-emergency-admin",
+      "arn": "arn:aws:iam::111122223333:role/prod-emergency-admin",
+      "account": "111122223333",
+      "environment": "prod",
+      "owner": "platform",
+      "trust_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": "*",
+            "Action": "sts:AssumeRole"
+          }
+        ]
+      },
+      "policies": [
+        {
+          "name": "emergency-admin",
+          "document": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {"Effect": "Allow", "Action": "*", "Resource": "*"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "partner-admin",
+      "arn": "arn:aws:iam::222233334444:role/partner-admin",
+      "account": "222233334444",
+      "environment": "prod",
+      "owner": "partner-ops",
+      "trust_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {"AWS": "arn:aws:iam::111122223333:role/cross-account-ops"},
+            "Action": "sts:AssumeRole"
+          }
+        ]
+      },
+      "policies": [
+        {
+          "name": "partner-admin",
+          "document": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {"Effect": "Allow", "Action": "*", "Resource": "*"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "cross-account-ops",
+      "arn": "arn:aws:iam::111122223333:role/cross-account-ops",
+      "account": "111122223333",
+      "environment": "prod",
+      "owner": "platform",
+      "trust_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {"AWS": "arn:aws:iam::111122223333:root"},
+            "Action": "sts:AssumeRole"
+          }
+        ]
+      },
+      "policies": [
+        {
+          "name": "cross-account-ops-read",
+          "document": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {"Effect": "Allow", "Action": ["s3:GetObject", "s3:ListBucket"], "Resource": ["arn:aws:s3:::prod-artifacts-bucket"]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "dev-readonly",
+      "arn": "arn:aws:iam::111122223333:role/dev-readonly",
+      "account": "111122223333",
+      "environment": "dev",
+      "owner": "developer-experience",
+      "trust_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {"AWS": "arn:aws:iam::111122223333:root"},
+            "Action": "sts:AssumeRole"
+          }
+        ]
+      },
+      "policies": [
+        {
+          "name": "dev-readonly",
+          "document": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {"Effect": "Allow", "Action": ["s3:GetObject", "s3:ListBucket"], "Resource": ["arn:aws:s3:::dev-artifacts-bucket"]}
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

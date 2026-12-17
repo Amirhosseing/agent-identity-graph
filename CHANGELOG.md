@@ -1,0 +1,45 @@
+# Changelog
+
+All notable changes to Agent Identity Graph are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Planned
+
+- Live read-only collector helpers (AWS IAM, Kubernetes RBAC, GitHub org, CloudTrail JSONL).
+- Neo4j/Cypher export and optional PostgreSQL snapshot store.
+- Action/resource-level least-privilege diffs and transitive usage attribution.
+- GCP IAM, Entra ID/Okta and Vault policy importers.
+
+## [0.1.0] - 2026-12-17
+
+Initial alpha release.
+
+### Added
+
+- Offline Go CLI `aig` with `build`, `analyze`, `queries`, `explain`, `snapshot` (`keygen`, `sign`, `verify`, `hash`, `inspect`), `doctor` and `version`.
+- Directed, typed graph model for agents, MCP servers, tools, credentials, identities, roles, policies, resources, workflows and clusters.
+- Strict, read-only JSON importers:
+  - GitHub/agent manifest exports (`--github`, `--agent`)
+  - AWS IAM export with trust policies, permission policies and resources (`--aws`)
+  - Kubernetes RBAC export (`--k8s`)
+  - `agent-preflight` JSON reports (`--agent-preflight`)
+  - usage events JSON/JSONL (`--usage`) with ARN/role/name resolution
+- Wildcard policy expansion scoped by cloud provider and Kubernetes cluster.
+- 10 built-in path queries (`AIG-001` … `AIG-010`) with explanations, remediation, tags, deterministic finding IDs and shortest-path deduplication.
+- Deterministic snapshot format (`agent-identity-graph/v1`) with strict loading validation.
+- Detached Ed25519 snapshot signing/verification; `analyze --public-key` verifies before analysis.
+- Reports in text, JSON, SARIF 2.1.0, Markdown and self-contained HTML.
+- External OPA policy pack `policies/aig.rego`.
+- Demo scenario under `examples/demo/`: 44 nodes, 56 edges, 7 usage events, 22 findings, 10/10 query coverage.
+- CI workflow, unit/integration/CLI tests, documentation (input formats, graph model, queries, threat model).
+
+### Known limitations
+
+- Inputs are exports; no live cloud API calls.
+- IAM/Kubernetes evaluation is simplified (no Deny/NotAction/SCPs/permission boundaries/condition solving).
+- No persistent server, PostgreSQL/Neo4j store or multi-user web UI in this release.
+- Usage attribution is direct (principal-only), not transitive.
+
+[Unreleased]: https://github.com/Amirhosseing/agent-identity-graph/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.1.0

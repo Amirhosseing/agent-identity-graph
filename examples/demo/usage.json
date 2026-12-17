@@ -1,0 +1,11 @@
+{
+  "events": [
+    {"timestamp": "2026-12-16T09:00:00Z", "principal": "credential:aws-prod-deploy", "action": "sts:AssumeRole", "resource": "role:aws:prod-deploy", "source": "demo"},
+    {"timestamp": "2026-12-16T09:01:00Z", "principal": "role:aws:prod-deploy", "action": "s3:PutObject", "resource": "resource:aws:prod-artifacts-bucket", "source": "demo"},
+    {"timestamp": "2026-12-16T09:05:00Z", "principal": "credential:support-mcp-token", "action": "rds:DescribeDBInstances", "resource": "resource:aws:prod-customer-db", "source": "demo"},
+    {"timestamp": "2026-12-16T09:10:00Z", "principal": "credential:github-app-release", "action": "contents:write", "resource": "resource:github:acme/agent-platform", "source": "demo"},
+    {"timestamp": "2026-12-16T09:15:00Z", "principal": "credential:dev-readonly", "action": "s3:GetObject", "resource": "resource:aws:dev-artifacts-bucket", "source": "demo"},
+    {"timestamp": "2026-12-16T09:20:00Z", "principal": "credential:legacy-admin-key", "action": "sts:AssumeRole", "resource": "role:aws:partner-admin", "source": "demo"},
+    {"timestamp": "2026-12-16T09:21:00Z", "principal": "role:aws:partner-admin", "action": "s3:GetObject", "resource": "resource:aws:prod-config-secret", "source": "demo"}
+  ]
+}

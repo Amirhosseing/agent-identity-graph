@@ -1,0 +1,759 @@
+// Command aig builds, signs, verifies and analyzes Agent Identity Graph snapshots.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Amirhosseing/agent-identity-graph/internal/analyze"
+	"github.com/Amirhosseing/agent-identity-graph/internal/importer"
+	"github.com/Amirhosseing/agent-identity-graph/internal/model"
+	"github.com/Amirhosseing/agent-identity-graph/internal/report"
+	"github.com/Amirhosseing/agent-identity-graph/internal/snapshot"
+	"github.com/Amirhosseing/agent-identity-graph/internal/version"
+)
+
+const (
+	exitOK       = 0
+	exitError    = 1
+	exitFindings = 2
+)
+
+type stringList []string
+
+func (s *stringList) String() string { return strings.Join(*s, ",") }
+func (s *stringList) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		usage(stdout)
+		return exitOK
+	}
+	cmd := strings.ToLower(args[0])
+	rest := args[1:]
+	switch cmd {
+	case "help", "--help", "-h":
+		usage(stdout)
+		return exitOK
+	case "version", "--version", "-v":
+		fmt.Fprintln(stdout, "aig "+version.String())
+		return exitOK
+	case "build":
+		return cmdBuild(rest, stdout, stderr)
+	case "analyze":
+		return cmdAnalyze(rest, stdout, stderr)
+	case "queries":
+		return cmdQueries(rest, stdout, stderr)
+	case "explain":
+		return cmdExplain(rest, stdout, stderr)
+	case "snapshot":
+		return cmdSnapshot(rest, stdout, stderr)
+	case "doctor":
+		return cmdDoctor(rest, stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "aig: unknown command %q\n\n", args[0])
+		usage(stderr)
+		return exitError
+	}
+}
+
+func usage(w io.Writer) {
+	fmt.Fprint(w, `aig — Agent Identity Graph: blast-radius analysis for AI agents and NHIs
+
+Usage:
+  aig <command> [flags] [arguments]
+
+Commands:
+  build      Build a signed-ready graph snapshot from read-only exports
+  analyze    Run built-in path queries against a snapshot and render findings
+  queries    List built-in identity path queries
+  explain    Explain one finding and its full graph path
+  snapshot   keygen | sign | verify | hash | inspect
+  doctor     Validate the example snapshot, queries and demo coverage
+  version    Print version information
+
+Build inputs (repeatable flags):
+  --github FILE            GitHub/agent manifest export (JSON)
+  --aws FILE               AWS IAM roles, trust policies and resources (JSON)
+  --k8s FILE               Kubernetes RBAC export (JSON)
+  --agent FILE             Agent/MCP manifest (same schema as GitHub sections)
+  --agent-preflight FILE   agent-preflight JSON report
+  --usage FILE             Usage events JSON or JSONL (granted vs used)
+  -o, --output FILE        Snapshot path (default snapshot.json)
+  --generated-at TIME      Fixed RFC3339 timestamp for reproducible snapshots
+
+Examples:
+  aig build --github examples/demo/github.json --aws examples/demo/aws.json \
+            --k8s examples/demo/k8s.json --usage examples/demo/usage.json \
+            -o snapshot.json
+  aig snapshot keygen --private aig-private.pem --public aig-public.pem
+  aig snapshot sign snapshot.json --key aig-private.pem
+  aig analyze snapshot.json --public-key aig-public.pem --sig snapshot.json.sig \
+            --out html --output report.html --fail-on high
+  aig analyze snapshot.json --out sarif --output aig.sarif --fail-on none
+  aig explain snapshot.json AIG-001-xxxxxxxx
+
+Exit codes:
+  0  success
+  1  usage/runtime error, failed verification, or unknown finding
+  2  analyze findings met the --fail-on threshold
+`)
+}
+
+// ---------- helpers ----------
+
+func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	return fs
+}
+
+// parseCommand parses flags and positionals in any order, e.g.
+// `analyze snapshot.json --out json` and `analyze --out json snapshot.json`.
+func parseCommand(fs *flag.FlagSet, args []string) ([]string, int, error) {
+	var flagArgs, positional []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flagArgs = append(flagArgs, a)
+			if strings.Contains(a, "=") {
+				continue
+			}
+			name := strings.TrimLeft(a, "-")
+			f := fs.Lookup(name)
+			if f == nil {
+				continue
+			}
+			if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+				continue
+			}
+			if i+1 < len(args) {
+				i++
+				flagArgs = append(flagArgs, args[i])
+			}
+			continue
+		}
+		positional = append(positional, a)
+	}
+	if err := fs.Parse(flagArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil, exitOK, err
+		}
+		return nil, exitError, err
+	}
+	return positional, -1, nil
+}
+
+func fail(stderr io.Writer, err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return exitOK
+	}
+	fmt.Fprintf(stderr, "aig: %v\n", err)
+	return exitError
+}
+
+func writeOutput(path, content string, stdout io.Writer) error {
+	if path == "" || path == "-" {
+		_, err := io.WriteString(stdout, content)
+		return err
+	}
+	dir := filepath.Dir(path)
+	if dir != "." && dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(path, []byte(content), 0o644)
+}
+
+func readInput(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return data, nil
+}
+
+func validFailOn(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "none", "critical", "high", "medium", "low", "info":
+		return true
+	default:
+		return false
+	}
+}
+
+func validFormat(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "text", "json", "sarif", "markdown", "md", "html":
+		return true
+	default:
+		return false
+	}
+}
+
+// ---------- build ----------
+
+func cmdBuild(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("build", stderr)
+	var githubFiles, awsFiles, k8sFiles, agentFiles, preflightFiles, usageFiles stringList
+	fs.Var(&githubFiles, "github", "GitHub/agent manifest export JSON (repeatable)")
+	fs.Var(&awsFiles, "aws", "AWS IAM export JSON (repeatable)")
+	fs.Var(&k8sFiles, "k8s", "Kubernetes RBAC export JSON (repeatable)")
+	fs.Var(&agentFiles, "agent", "agent/MCP manifest JSON (repeatable)")
+	fs.Var(&preflightFiles, "agent-preflight", "agent-preflight JSON report (repeatable)")
+	fs.Var(&usageFiles, "usage", "usage events JSON/JSONL (repeatable)")
+	output := fs.String("output", "", "snapshot output path (default snapshot.json)")
+	fs.StringVar(output, "o", "", "snapshot output path (alias for --output)")
+	generatedAt := fs.String("generated-at", "", "fixed RFC3339 generated_at timestamp for reproducible snapshots")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig build [flags]")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) > 0 {
+		return fail(stderr, fmt.Errorf("build takes no positional arguments (got %q); use --github/--aws/--k8s/--agent/--agent-preflight/--usage", positional[0]))
+	}
+	if len(githubFiles)+len(awsFiles)+len(k8sFiles)+len(agentFiles)+len(preflightFiles)+len(usageFiles) == 0 {
+		fs.Usage()
+		return fail(stderr, fmt.Errorf("no inputs provided"))
+	}
+	if *output == "" {
+		*output = "snapshot.json"
+	}
+	g := model.NewGraph()
+	g.GeneratedAt = strings.TrimSpace(*generatedAt)
+	if g.GeneratedAt == "" {
+		g.GeneratedAt = time.Now().UTC().Format(time.RFC3339)
+	} else if _, err := time.Parse(time.RFC3339, g.GeneratedAt); err != nil {
+		return fail(stderr, fmt.Errorf("invalid --generated-at %q (want RFC3339): %w", g.GeneratedAt, err))
+	}
+
+	type source struct {
+		flag  string
+		files []string
+		fn    func(*model.Graph, []byte, string) error
+	}
+	sources := []source{
+		{"github", githubFiles, importer.ImportGitHub},
+		{"aws", awsFiles, importer.ImportAWS},
+		{"k8s", k8sFiles, importer.ImportK8s},
+		{"agent", agentFiles, importer.ImportGitHub},
+		{"agent-preflight", preflightFiles, importer.ImportAgentPreflight},
+		{"usage", usageFiles, importer.ImportUsage},
+	}
+	// Usage events resolve ARNs/names against the graph, so import them last.
+	for _, src := range sources[:len(sources)-1] {
+		for _, file := range src.files {
+			data, err := readInput(file)
+			if err != nil {
+				return fail(stderr, err)
+			}
+			if err := src.fn(g, data, src.flag+":"+filepath.ToSlash(file)); err != nil {
+				return fail(stderr, fmt.Errorf("%s %s: %w", src.flag, file, err))
+			}
+		}
+	}
+	g.Finalize()
+	for _, file := range usageFiles {
+		data, err := readInput(file)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		if err := importer.ImportUsage(g, data, "usage:"+filepath.ToSlash(file)); err != nil {
+			return fail(stderr, fmt.Errorf("usage %s: %w", file, err))
+		}
+	}
+	if err := snapshot.Save(g, *output); err != nil {
+		return fail(stderr, err)
+	}
+	sum := g.Summarize()
+	fmt.Fprintf(stderr, "aig: built snapshot %s — %d nodes, %d edges, %d usage events from %d source(s)\n", *output, sum.Nodes, sum.Edges, sum.UsageEvents, len(g.Sources))
+	return exitOK
+}
+
+// ---------- queries ----------
+
+func cmdQueries(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("queries", stderr)
+	asJSON := fs.Bool("json", false, "emit JSON")
+	output := fs.String("output", "", "write output to file")
+	fs.StringVar(output, "o", "", "write output to file (alias)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig queries [flags]")
+		fs.PrintDefaults()
+	}
+	if _, code, err := parseCommand(fs, args); err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	queries := analyze.Queries()
+	if *asJSON {
+		b, _ := json.MarshalIndent(queries, "", "  ")
+		if err := writeOutput(*output, string(b)+"\n", stdout); err != nil {
+			return fail(stderr, err)
+		}
+		return exitOK
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%-8s %-9s %s\n", "ID", "SEVERITY", "TITLE")
+	for _, q := range queries {
+		fmt.Fprintf(&b, "%-8s %-9s %s\n", q.ID, q.Severity, q.Title)
+	}
+	fmt.Fprintf(&b, "\n%d built-in path quer%s\n", len(queries), map[bool]string{true: "y", false: "ies"}[len(queries) == 1])
+	if err := writeOutput(*output, b.String(), stdout); err != nil {
+		return fail(stderr, err)
+	}
+	return exitOK
+}
+
+// ---------- analyze ----------
+
+func loadVerified(snapshotPath, pubKey, sigPath string) (*model.Graph, error) {
+	if (pubKey == "") != (sigPath == "") {
+		return nil, fmt.Errorf("--public-key and --sig must be provided together")
+	}
+	if pubKey != "" {
+		if _, err := snapshot.VerifyFile(snapshotPath, pubKey, sigPath); err != nil {
+			return nil, fmt.Errorf("snapshot signature verification failed: %w", err)
+		}
+	}
+	g, _, err := snapshot.Load(snapshotPath)
+	if err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+func cmdAnalyze(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("analyze", stderr)
+	outFmt := fs.String("out", "text", "output format: text, json, sarif, markdown, html")
+	output := fs.String("output", "", "write report to file instead of stdout")
+	fs.StringVar(output, "o", "", "write report to file (alias for --output)")
+	failOn := fs.String("fail-on", "high", "exit 2 if findings meet this severity: critical, high, medium, low, info, none")
+	query := fs.String("query", "", "run only one query ID (e.g. AIG-001)")
+	pubKey := fs.String("public-key", "", "verify snapshot signature with this Ed25519 public key before analysis")
+	sigPath := fs.String("sig", "", "detached signature file (default: <snapshot>.sig when --public-key is set)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig analyze [flags] <snapshot.json>")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) != 1 {
+		fs.Usage()
+		return exitError
+	}
+	if !validFormat(*outFmt) {
+		return fail(stderr, fmt.Errorf("invalid --out %q (want text, json, sarif, markdown or html)", *outFmt))
+	}
+	if !validFailOn(*failOn) {
+		return fail(stderr, fmt.Errorf("invalid --fail-on %q", *failOn))
+	}
+	snapPath := positional[0]
+	verifyPub := strings.TrimSpace(*pubKey)
+	verifySig := strings.TrimSpace(*sigPath)
+	if verifyPub != "" && verifySig == "" {
+		verifySig = snapPath + ".sig"
+	}
+	g, err := loadVerified(snapPath, verifyPub, verifySig)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	findings, err := analyze.Run(g, *query)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	rep := report.Build(g, findings, version.Version)
+	var content string
+	switch strings.ToLower(*outFmt) {
+	case "text":
+		content = report.RenderText(rep)
+	case "json":
+		content, err = report.RenderJSON(rep)
+	case "sarif":
+		content, err = report.RenderSARIF(rep)
+	case "markdown", "md":
+		content = report.RenderMarkdown(rep)
+	case "html":
+		content, err = report.RenderHTML(rep)
+	}
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if err := writeOutput(*output, content, stdout); err != nil {
+		return fail(stderr, err)
+	}
+	if *output != "" && *output != "-" {
+		fmt.Fprintf(stderr, "aig: %d finding(s) from %d node(s) and %d edge(s); report written to %s\n", len(findings), rep.Nodes, rep.Edges, *output)
+	}
+	for _, f := range findings {
+		if analyze.MeetsThreshold(f.Severity, *failOn) {
+			return exitFindings
+		}
+	}
+	return exitOK
+}
+
+// ---------- explain ----------
+
+func cmdExplain(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("explain", stderr)
+	asJSON := fs.Bool("json", false, "emit finding JSON")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig explain [flags] <snapshot.json> <finding-id>")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) != 2 {
+		fs.Usage()
+		return exitError
+	}
+	g, _, err := snapshot.Load(positional[0])
+	if err != nil {
+		return fail(stderr, err)
+	}
+	finding, ok, err := analyze.Explain(g, positional[1])
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if !ok {
+		return fail(stderr, fmt.Errorf("finding %q not found in snapshot (run analyze --out json to list finding ids)", positional[1]))
+	}
+	if *asJSON {
+		b, _ := json.MarshalIndent(finding, "", "  ")
+		fmt.Fprintln(stdout, string(b))
+		return exitOK
+	}
+	fmt.Fprintf(stdout, "%s — %s  %s\n", finding.ID, finding.RuleID, finding.Title)
+	fmt.Fprintf(stdout, "Severity: %s\n", finding.Severity)
+	if finding.Unused {
+		fmt.Fprintln(stdout, "Unused: true")
+	}
+	fmt.Fprintf(stdout, "\nPath (%d hop%s):\n  %s\n", len(finding.Steps)-1, map[bool]string{true: "", false: "s"}[len(finding.Steps)-1 == 1], analyze.PathString(finding.Steps))
+	fmt.Fprintf(stdout, "\nSummary:\n  %s\n", finding.Summary)
+	fmt.Fprintf(stdout, "\nWhy:\n  %s\n", finding.Explanation)
+	fmt.Fprintf(stdout, "\nRemediation:\n  %s\n", finding.Remediation)
+	if len(finding.Tags) > 0 {
+		fmt.Fprintf(stdout, "\nTags: %s\n", strings.Join(finding.Tags, ", "))
+	}
+	fmt.Fprintf(stdout, "\nSteps:\n")
+	for i, s := range finding.Steps {
+		if i == 0 {
+			fmt.Fprintf(stdout, "  %d. %s %q (%s)\n", i+1, s.NodeType, s.NodeName, s.NodeID)
+			continue
+		}
+		extra := ""
+		if len(s.EdgeActions) > 0 {
+			extra += " actions=" + strings.Join(s.EdgeActions, ",")
+		}
+		if s.EdgeWrite {
+			extra += " write=true"
+		}
+		if s.EdgeAdmin {
+			extra += " admin=true"
+		}
+		if s.EdgePublic {
+			extra += " public=true"
+		}
+		fmt.Fprintf(stdout, "  %d. --[%s%s]--> %s %q (%s)\n", i+1, s.EdgeType, extra, s.NodeType, s.NodeName, s.NodeID)
+		if s.EdgeEvidence != "" {
+			fmt.Fprintf(stdout, "       evidence: %s\n", s.EdgeEvidence)
+		}
+	}
+	return exitOK
+}
+
+// ---------- snapshot ----------
+
+func cmdSnapshot(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "Usage: aig snapshot <keygen|sign|verify|hash|inspect> [flags]")
+		return exitError
+	}
+	sub := strings.ToLower(args[0])
+	switch sub {
+	case "keygen":
+		return cmdSnapshotKeygen(args[1:], stdout, stderr)
+	case "sign":
+		return cmdSnapshotSign(args[1:], stdout, stderr)
+	case "verify":
+		return cmdSnapshotVerify(args[1:], stdout, stderr)
+	case "hash":
+		return cmdSnapshotHash(args[1:], stdout, stderr)
+	case "inspect":
+		return cmdSnapshotInspect(args[1:], stdout, stderr)
+	default:
+		return fail(stderr, fmt.Errorf("unknown snapshot subcommand %q", args[0]))
+	}
+}
+
+func cmdSnapshotKeygen(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("snapshot keygen", stderr)
+	priv := fs.String("private", "aig-private.pem", "private key output path (PKCS#8 PEM)")
+	pub := fs.String("public", "aig-public.pem", "public key output path (PKIX PEM)")
+	force := fs.Bool("force", false, "overwrite existing key files")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig snapshot keygen [flags]")
+		fs.PrintDefaults()
+	}
+	if _, code, err := parseCommand(fs, args); err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if !*force {
+		for _, p := range []string{*priv, *pub} {
+			if _, err := os.Stat(p); err == nil {
+				return fail(stderr, fmt.Errorf("%s already exists (use --force to overwrite)", p))
+			}
+		}
+	}
+	keyID, err := snapshot.GenerateKeypair(*priv, *pub)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "generated Ed25519 keypair\n  private: %s\n  public:  %s\n  key id:  %s\n", *priv, *pub, keyID)
+	return exitOK
+}
+
+func cmdSnapshotSign(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("snapshot sign", stderr)
+	key := fs.String("key", "aig-private.pem", "Ed25519 private key PEM")
+	sig := fs.String("sig", "", "signature output path (default <snapshot>.sig)")
+	signedAt := fs.String("signed-at", "", "fixed RFC3339 signed_at timestamp")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig snapshot sign [flags] <snapshot.json>")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) != 1 {
+		fs.Usage()
+		return exitError
+	}
+	sigPath := *sig
+	if sigPath == "" {
+		sigPath = positional[0] + ".sig"
+	}
+	now := time.Now().UTC()
+	if *signedAt != "" {
+		t, err := time.Parse(time.RFC3339, *signedAt)
+		if err != nil {
+			return fail(stderr, fmt.Errorf("invalid --signed-at: %w", err))
+		}
+		now = t
+	}
+	out, err := snapshot.SignFile(positional[0], *key, sigPath, now)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "signed %s\n  sig:    %s\n  sha256: %s\n  key id: %s\n", positional[0], sigPath, out.SnapshotSHA256, out.KeyID)
+	return exitOK
+}
+
+func cmdSnapshotVerify(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("snapshot verify", stderr)
+	key := fs.String("key", "aig-public.pem", "Ed25519 public key PEM")
+	sig := fs.String("sig", "", "detached signature path (default <snapshot>.sig)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig snapshot verify [flags] <snapshot.json>")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) != 1 {
+		fs.Usage()
+		return exitError
+	}
+	sigPath := *sig
+	if sigPath == "" {
+		sigPath = positional[0] + ".sig"
+	}
+	out, err := snapshot.VerifyFile(positional[0], *key, sigPath)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "OK: %s is signed by %s\n  sha256: %s\n  signed: %s\n", positional[0], out.KeyID, out.SnapshotSHA256, out.SignedAt)
+	return exitOK
+}
+
+func cmdSnapshotHash(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("snapshot hash", stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig snapshot hash <snapshot.json>")
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) != 1 {
+		fs.Usage()
+		return exitError
+	}
+	data, err := readInput(positional[0])
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintln(stdout, snapshot.HashBytes(data))
+	return exitOK
+}
+
+func cmdSnapshotInspect(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("snapshot inspect", stderr)
+	asJSON := fs.Bool("json", false, "emit JSON summary")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig snapshot inspect [flags] <snapshot.json>")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) != 1 {
+		fs.Usage()
+		return exitError
+	}
+	g, snap, err := snapshot.Load(positional[0])
+	if err != nil {
+		return fail(stderr, err)
+	}
+	sum := g.Summarize()
+	if *asJSON {
+		out := map[string]any{
+			"schema":       snap.Schema,
+			"generated_at": snap.GeneratedAt,
+			"sources":      snap.Sources,
+			"summary":      sum,
+		}
+		b, _ := json.MarshalIndent(out, "", "  ")
+		fmt.Fprintln(stdout, string(b))
+		return exitOK
+	}
+	fmt.Fprintf(stdout, "schema:       %s\n", snap.Schema)
+	fmt.Fprintf(stdout, "generated_at: %s\n", snap.GeneratedAt)
+	fmt.Fprintf(stdout, "sources:      %s\n", strings.Join(snap.Sources, ", "))
+	fmt.Fprintf(stdout, "nodes:        %d\n", sum.Nodes)
+	for _, typ := range sortedKeys(sum.ByType) {
+		fmt.Fprintf(stdout, "  %-12s %d\n", typ+":", sum.ByType[typ])
+	}
+	fmt.Fprintf(stdout, "edges:        %d\n", sum.Edges)
+	fmt.Fprintf(stdout, "usage events: %d\n", sum.UsageEvents)
+	return exitOK
+}
+
+func sortedKeys(m map[string]int) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// ---------- doctor ----------
+
+func cmdDoctor(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("doctor", stderr)
+	snapPath := fs.String("snapshot", filepath.Join("examples", "demo", "snapshot.json"), "example snapshot to validate")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig doctor [flags]")
+		fs.PrintDefaults()
+	}
+	if _, code, err := parseCommand(fs, args); err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	g, _, err := snapshot.Load(*snapPath)
+	if err != nil {
+		fmt.Fprintf(stdout, "FAIL snapshot: %v\n", err)
+		return exitError
+	}
+	findings, err := analyze.Run(g, "")
+	if err != nil {
+		fmt.Fprintf(stdout, "FAIL analysis: %v\n", err)
+		return exitError
+	}
+	sum := g.Summarize()
+	queries := analyze.Queries()
+	byQuery := map[string]int{}
+	for _, f := range findings {
+		byQuery[f.RuleID]++
+	}
+	fmt.Fprintf(stdout, "snapshot:   %s\n", *snapPath)
+	fmt.Fprintf(stdout, "graph:      %d nodes, %d edges, %d usage events\n", sum.Nodes, sum.Edges, sum.UsageEvents)
+	fmt.Fprintf(stdout, "queries:    %d built-in\n", len(queries))
+	for _, q := range queries {
+		fmt.Fprintf(stdout, "  %-8s %-8s findings=%-3d %s\n", q.ID, q.Severity, byQuery[q.ID], q.Title)
+	}
+	covered := 0
+	for _, q := range queries {
+		if byQuery[q.ID] > 0 {
+			covered++
+		}
+	}
+	fmt.Fprintf(stdout, "query coverage on demo: %d/%d\n", covered, len(queries))
+	if covered != len(queries) {
+		fmt.Fprintln(stdout, "status:     FAIL (some built-in queries have no demo finding)")
+		return exitError
+	}
+	fmt.Fprintln(stdout, "status:     OK")
+	return exitOK
+}

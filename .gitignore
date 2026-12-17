@@ -1,0 +1,25 @@
+# Build outputs
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# Local reports and snapshots that may contain real infrastructure data
+/reports/
+/aig.sarif
+/report.html
+/local/
+snapshot.local.json
+
+# Signing material must never be committed
+*.pem
+*.key
+*.sig
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

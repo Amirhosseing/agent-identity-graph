@@ -1,0 +1,42 @@
+{
+  "cluster": "prod-us-east",
+  "environment": "prod",
+  "owner": "platform",
+  "service_accounts": [
+    {"namespace": "agents", "name": "release-agent", "workload": "agent:release-agent", "owner": "platform"}
+  ],
+  "roles": [
+    {
+      "kind": "Role",
+      "namespace": "agents",
+      "name": "agent-namespace-admin",
+      "rules": [
+        {"apiGroups": ["*"], "resources": ["*"], "verbs": ["*"]}
+      ]
+    },
+    {
+      "kind": "Role",
+      "namespace": "agents",
+      "name": "config-reader",
+      "rules": [
+        {"apiGroups": [""], "resources": ["configmaps"], "verbs": ["get", "list"]}
+      ]
+    }
+  ],
+  "bindings": [
+    {
+      "name": "release-agent-admin",
+      "namespace": "agents",
+      "role_kind": "Role",
+      "role_name": "agent-namespace-admin",
+      "subjects": [{"kind": "ServiceAccount", "name": "release-agent", "namespace": "agents"}]
+    },
+    {
+      "name": "release-agent-config",
+      "namespace": "agents",
+      "role_kind": "Role",
+      "role_name": "config-reader",
+      "subjects": [{"kind": "ServiceAccount", "name": "release-agent", "namespace": "agents"}]
+    }
+  ]
+}

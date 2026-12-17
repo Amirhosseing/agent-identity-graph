@@ -1,0 +1,27 @@
+{
+  "target": "/home/dev/agent-platform",
+  "files": [".mcp.json", ".claude/settings.json"],
+  "summary": {"errors": 1, "warnings": 1, "notes": 0},
+  "findings": [
+    {
+      "rule_id": "mcp/plaintext-secret",
+      "title": "Plaintext secret in MCP configuration",
+      "severity": "error",
+      "message": "Environment variable DOCS_TOKEN is not referenced; a literal token appears in .mcp.json.",
+      "suggestion": "Use ${DOCS_TOKEN} from the environment instead of a literal token.",
+      "file": ".mcp.json",
+      "line": 8,
+      "server": "docs"
+    },
+    {
+      "rule_id": "mcp/auto-approve-tools",
+      "title": "MCP server auto-approves tools",
+      "severity": "warning",
+      "message": "All tools from the docs server are auto-approved.",
+      "suggestion": "Remove auto-approval for write_docs.",
+      "file": ".claude/settings.json",
+      "line": 5,
+      "server": "docs"
+    }
+  ]
+}

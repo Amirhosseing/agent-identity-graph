@@ -1,0 +1,72 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+      - name: Vet
+        run: go vet ./...
+      - name: Unit and CLI tests
+        run: go test ./...
+      - name: Demo snapshot health
+        run: go run ./cmd/aig doctor
+
+  demo-report:
+    name: demo analysis and report artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+      - name: Build
+        run: go build -o bin/aig ./cmd/aig
+      - name: Verify deterministic rebuild
+        run: |
+          ./bin/aig build \
+            --github examples/demo/github.json \
+            --aws examples/demo/aws.json \
+            --k8s examples/demo/k8s.json \
+            --agent-preflight examples/demo/agent-preflight-report.json \
+            --usage examples/demo/usage.json \
+            --generated-at 2026-12-17T00:00:00Z \
+            -o rebuilt.json
+          diff -u examples/demo/snapshot.json rebuilt.json
+      - name: Sign and verify the snapshot
+        run: |
+          ./bin/aig snapshot keygen --private "$RUNNER_TEMP/private.pem" --public "$RUNNER_TEMP/public.pem"
+          ./bin/aig snapshot sign examples/demo/snapshot.json --key "$RUNNER_TEMP/private.pem" --signed-at 2026-12-17T01:02:03Z
+          ./bin/aig snapshot verify examples/demo/snapshot.json --key "$RUNNER_TEMP/public.pem"
+      - name: Analyze demo (never fail the demo job)
+        run: |
+          ./bin/aig analyze examples/demo/snapshot.json --out sarif --output aig.sarif --fail-on none
+          ./bin/aig analyze examples/demo/snapshot.json --out html --output aig-report.html --fail-on none
+          ./bin/aig analyze examples/demo/snapshot.json --out json --output aig-report.json --fail-on none
+      - name: Upload demo artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: aig-demo-artifacts
+          path: |
+            aig.sarif
+            aig-report.html
+            aig-report.json
+            examples/demo/snapshot.json
