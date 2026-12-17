@@ -5,6 +5,7 @@
 Agent Identity Graph maps AI agents, MCP servers, tools, credentials, CI workflows, service accounts, cloud roles, policies and resources into one directed graph, then runs path queries to show administrative reach, secret access, internet-exposed production paths, cross-account trust chains and dormant privilege.
 
 [![CI](https://github.com/Amirhosseing/agent-identity-graph/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirhosseing/agent-identity-graph/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Amirhosseing/agent-identity-graph)](https://github.com/Amirhosseing/agent-identity-graph/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go 1.27.5+](https://img.shields.io/badge/Go-1.27.5%2B-00ADD8?logo=go&logoColor=white)](go.mod)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#project-status)
@@ -290,6 +291,21 @@ See [CHANGELOG.md](CHANGELOG.md) for release notes.
 - Snapshots and findings reveal sensitive infrastructure details. Treat them as confidential; do not commit real snapshots to public repos.
 - Report issues privately per [SECURITY.md](SECURITY.md).
 - Read [docs/threat-model.md](docs/threat-model.md) before deploying snapshots in CI or storing findings.
+
+## Agent Security Stack
+
+Agent Identity Graph is the **identity/blast-radius** layer of a five-layer open-source stack for securing AI agents and MCP:
+
+| Layer | Project | Purpose |
+|---|---|---|
+| Prevent | [preflight](https://github.com/Amirhosseing/preflight) | Runtime-aware configuration preflight for self-hosted security stacks |
+| Prevent | [agent-preflight](https://github.com/Amirhosseing/agent-preflight) | Offline, zero-execution preflight for AI coding agents and MCP configuration |
+| Detect | [preflight-detect](https://github.com/Amirhosseing/preflight-detect) | Testable detections, fixture replay and SIEM conversion for agent/MCP telemetry |
+| **Map identity** | **[agent-identity-graph](https://github.com/Amirhosseing/agent-identity-graph)** | **Blast-radius paths from agents to credentials, roles and resources** |
+| Respond | [agentir](https://github.com/Amirhosseing/agentir) | Offline DFIR, evidence vault and timeline reconstruction for coding agents |
+| External ASM | [mcpmap](https://github.com/Amirhosseing/mcpmap) | Authorized, passive-first discovery of external MCP, A2A and OAuth endpoints |
+
+Portfolio hub: [@Amirhosseing](https://github.com/Amirhosseing)
 
 ## Contributing
 
