@@ -96,6 +96,7 @@ Build inputs (repeatable flags):
   --k8s FILE               Kubernetes RBAC export (JSON)
   --agent FILE             Agent/MCP manifest (same schema as GitHub sections)
   --agent-preflight FILE   agent-preflight JSON report
+  --mcpmap FILE            MCPMap inventory JSON (mcpmap.inventory/v1; external ASM nodes)
   --usage FILE             Usage events JSON or JSONL (granted vs used)
   -o, --output FILE        Snapshot path (default snapshot.json)
   --generated-at TIME      Fixed RFC3339 timestamp for reproducible snapshots
@@ -219,12 +220,13 @@ func validFormat(s string) bool {
 
 func cmdBuild(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("build", stderr)
-	var githubFiles, awsFiles, k8sFiles, agentFiles, preflightFiles, usageFiles stringList
+	var githubFiles, awsFiles, k8sFiles, agentFiles, preflightFiles, mcpmapFiles, usageFiles stringList
 	fs.Var(&githubFiles, "github", "GitHub/agent manifest export JSON (repeatable)")
 	fs.Var(&awsFiles, "aws", "AWS IAM export JSON (repeatable)")
 	fs.Var(&k8sFiles, "k8s", "Kubernetes RBAC export JSON (repeatable)")
 	fs.Var(&agentFiles, "agent", "agent/MCP manifest JSON (repeatable)")
 	fs.Var(&preflightFiles, "agent-preflight", "agent-preflight JSON report (repeatable)")
+	fs.Var(&mcpmapFiles, "mcpmap", "MCPMap inventory JSON (repeatable)")
 	fs.Var(&usageFiles, "usage", "usage events JSON/JSONL (repeatable)")
 	output := fs.String("output", "", "snapshot output path (default snapshot.json)")
 	fs.StringVar(output, "o", "", "snapshot output path (alias for --output)")
@@ -241,9 +243,9 @@ func cmdBuild(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	if len(positional) > 0 {
-		return fail(stderr, fmt.Errorf("build takes no positional arguments (got %q); use --github/--aws/--k8s/--agent/--agent-preflight/--usage", positional[0]))
+		return fail(stderr, fmt.Errorf("build takes no positional arguments (got %q); use --github/--aws/--k8s/--agent/--agent-preflight/--mcpmap/--usage", positional[0]))
 	}
-	if len(githubFiles)+len(awsFiles)+len(k8sFiles)+len(agentFiles)+len(preflightFiles)+len(usageFiles) == 0 {
+	if len(githubFiles)+len(awsFiles)+len(k8sFiles)+len(agentFiles)+len(preflightFiles)+len(mcpmapFiles)+len(usageFiles) == 0 {
 		fs.Usage()
 		return fail(stderr, fmt.Errorf("no inputs provided"))
 	}
@@ -269,6 +271,7 @@ func cmdBuild(args []string, stdout, stderr io.Writer) int {
 		{"k8s", k8sFiles, importer.ImportK8s},
 		{"agent", agentFiles, importer.ImportGitHub},
 		{"agent-preflight", preflightFiles, importer.ImportAgentPreflight},
+		{"mcpmap", mcpmapFiles, importer.ImportMCPMap},
 		{"usage", usageFiles, importer.ImportUsage},
 	}
 	// Usage events resolve ARNs/names against the graph, so import them last.

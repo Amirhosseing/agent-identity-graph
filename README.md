@@ -26,7 +26,7 @@ Agent Identity Graph maps AI agents, MCP servers, tools, credentials, CI workflo
 
 ## Project status
 
-**Alpha (`v0.2.0`).** The offline graph builder, read-only importers, 10 path queries, Ed25519 snapshot signing, Neo4j Cypher export, and text/JSON/SARIF/Markdown/HTML reports are implemented and tested.
+**Alpha (`v0.3.0`).** The offline graph builder, read-only importers (including external MCPMap inventories), 10 path queries, Ed25519 snapshot signing, Neo4j Cypher export, and text/JSON/SARIF/Markdown/HTML reports are implemented and tested.
 
 - **44 nodes, 56 edges, 7 usage events** in the included demo snapshot
 - **10 / 10 built-in queries** produce explained findings on the demo
@@ -43,6 +43,7 @@ It is intentionally **offline and snapshot-based** in this release: it reads exp
   - AWS IAM (roles, trust policies, permission policies, resources)
   - Kubernetes RBAC (service accounts, roles, bindings, rule resources)
   - agent-preflight JSON reports (scanned agents, discovered MCP servers, findings)
+  - MCPMap inventories (`--mcpmap inventory.json`, `mcpmap.inventory/v1`): external MCP servers and tools, A2A agents and OAuth metadata resources, marked `internet_exposed` when MCPMap observed them reachable
   - Usage events (JSON/JSONL) for granted-vs-used analysis
 - **Expands wildcard policies** into explicit `Policy -> Resource` edges only within the matching provider and cluster scope.
 - **Runs 10 built-in path queries** for admin reach, secret reach, internet-exposed production paths, MCP production writes, CI admin, public trust, cross-account role assumption, dormant admin roles, unused sensitive credentials and credential blast radius.
@@ -275,13 +276,14 @@ agent-identity-graph/
 - Kubernetes RBAC supports ServiceAccount/User/Group bindings, namespaced/cluster roles and wildcard resources; admission, Pod Security and workload manifests are not imported.
 - Usage data is batch ETL, not streaming; a role is "used" only if a usage event names it as `principal`.
 - No persistent server, live Neo4j connection, PostgreSQL store or multi-user web UI; `aig export --format cypher` generates a reviewable, idempotent Neo4j `MERGE` script for import via `cypher-shell`, and reports are static HTML/JSON/SARIF.
+- MCPMap-imported external assets use `mcpmap-`-prefixed node IDs (`mcp:mcpmap-...`, `agent:mcpmap-...`, `resource:mcpmap-...`) so they are never silently merged with internal nodes that share a display name. They appear as external MCP/A2A/OAuth inventory in the graph; cross-linking to internal agents/roles requires additional evidence or importer mappings.
 - Heuristic path queries can produce multiple findings per resource (for example a wildcard admin role reaching every production resource). Findings are investigative leads, not proof of exploitability.
 
 **Roadmap:**
 
-- v0.2: collector scripts/connectors for live read-only AWS IAM, Kubernetes RBAC, GitHub org and Entra/Okta exports; JSONL usage import for CloudTrail.
-- v0.3: Optional PostgreSQL-backed snapshot store, live Neo4j sync, OIDC SSO for a read-only web UI.
-- v0.4: least-privilege diff generation (Terraform/IAM policy proposals), unused-grant analysis at action/resource level, snapshot drift between builds.
+- v0.4: collector scripts/connectors for live read-only AWS IAM, Kubernetes RBAC, GitHub org and Entra/Okta exports; JSONL usage import for CloudTrail.
+- v0.5: Optional PostgreSQL-backed snapshot store, live Neo4j sync, OIDC SSO for a read-only web UI.
+- v0.6: least-privilege diff generation (Terraform/IAM policy proposals), unused-grant analysis at action/resource level, snapshot drift between builds.
 - Later: GCP IAM and Azure RBAC/Entra connectors, permission boundaries/SCPs, OPA/Rego-compiled query layer, Jira/Slack workflow integrations.
 
 See [CHANGELOG.md](CHANGELOG.md) for release notes.

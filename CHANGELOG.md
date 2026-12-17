@@ -11,6 +11,13 @@ All notable changes to Agent Identity Graph are documented here. The format foll
 - Action/resource-level least-privilege diffs and transitive usage attribution.
 - GCP IAM, Entra ID/Okta and Vault policy importers.
 
+## [0.3.0] - 2026-12-17
+
+### Added
+
+- MCPMap inventory importer (`aig build --mcpmap FILE`, repeatable; schema `mcpmap.inventory/v1`): external MCP servers plus their discovered tools (with read-only/destructive hints and `exposes` edges), A2A agents (skills, security schemes) and OAuth metadata resources. Reachable MCPMap assets are marked `internet_exposed`; imported nodes use `mcpmap-`-prefixed IDs so external endpoints are not silently merged with internal nodes that share a display name.
+- Importer and CLI tests covering node/edge/attribute mapping, candidate vs reachable exposure, collision safety with an internal `mcp:docs` node, schema/JSON errors, and `aig build --mcpmap` + Cypher export integration.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
@@ -49,6 +56,7 @@ Initial alpha release.
 - No persistent server, live Neo4j/PostgreSQL store or multi-user web UI in this release; Neo4j import is via an exported Cypher script.
 - Usage attribution is direct (principal-only), not transitive.
 
-[Unreleased]: https://github.com/Amirhosseing/agent-identity-graph/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Amirhosseing/agent-identity-graph/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.1.0

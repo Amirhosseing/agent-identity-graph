@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Amirhosseing/agent-identity-graph/internal/model"
@@ -181,6 +182,118 @@ func TestUsageJSONLAndARNResolution(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("assumed-role ARN and resource ARN were not resolved")
+	}
+}
+
+func TestImportMCPMap(t *testing.T) {
+	const inv = `{
+  "schema": "mcpmap.inventory/v1",
+  "engagement": "TEST",
+  "assets": [
+    {
+      "id": "a1", "url": "https://mcp.example.test/mcp", "host": "mcp.example.test",
+      "kind": "mcp", "state": "reachable", "status": 200, "source": "fixture", "server": "cloudflare",
+      "tls": {"issuer": "CN=Demo", "self_signed": true, "hostname_valid": true, "days_until_expiry": 12},
+      "mcp": {
+        "server_name": "docs", "server_version": "1.2.3", "protocol_version": "2025-06-18",
+        "capabilities": ["tools"], "unauthenticated": true, "auth_required": false,
+        "tools": [
+          {"name": "search_docs", "description": "Search docs", "read_only_hint": true},
+          {"name": "run_shell", "description": "Execute", "destructive_hint": true}
+        ]
+      }
+    },
+    {
+      "id": "a2", "url": "https://agent.example.test/.well-known/agent-card.json", "host": "agent.example.test",
+      "kind": "a2a", "state": "reachable",
+      "a2a": {"name": "release-agent", "version": "0.1", "skills": ["deploy"], "security_schemes": []}
+    },
+    {
+      "id": "a3", "url": "https://agent.example.test/.well-known/oauth-protected-resource", "host": "agent.example.test",
+      "kind": "oauth_metadata", "state": "reachable",
+      "oauth": {"issuer": "https://auth.example.test", "registration_endpoint": "https://auth.example.test/register", "scopes_supported": ["mcp:read"]}
+    },
+    {"id": "a4", "url": "https://candidate.example.test/mcp", "host": "candidate.example.test", "kind": "mcp", "state": "candidate", "source": "ct"}
+  ]
+}`
+	g := model.NewGraph()
+	// An internal node with the same display server name must not be merged with the external endpoint.
+	g.AddNode(model.Node{ID: "mcp:docs", Type: model.TypeMCPServer, Name: "docs", Provider: "mcp"})
+	if err := ImportMCPMap(g, []byte(inv), "mcpmap:test.json"); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Sources) != 1 || g.Sources[0] != "mcpmap:test.json" {
+		t.Errorf("sources = %v", g.Sources)
+	}
+	// Internal node stays untouched and unexposed.
+	if internal := g.Node("mcp:docs"); internal == nil || internal.Provider != "mcp" || internal.InternetExposed {
+		t.Errorf("internal mcp:docs was modified: %+v", internal)
+	}
+
+	mcpID := "mcp:mcpmap-https-mcp-example-test-mcp"
+	mcp := g.Node(mcpID)
+	if mcp == nil || mcp.Type != model.TypeMCPServer || mcp.Provider != "mcpmap" || !mcp.InternetExposed {
+		t.Fatalf("external MCP node = %+v", mcp)
+	}
+	if mcp.Name != "docs (mcp.example.test)" || mcp.AttrString("mcpmap_url") != "https://mcp.example.test/mcp" ||
+		mcp.AttrString("mcpmap_state") != "reachable" || mcp.AttrBool("mcpmap_unauthenticated") != true ||
+		mcp.AttrBool("mcpmap_tls_self_signed") != true || mcp.AttrString("mcpmap_server_version") != "1.2.3" {
+		t.Errorf("MCP attributes = %+v", mcp.Attributes)
+	}
+
+	readToolID := "tool:mcpmap-https-mcp-example-test-mcp/search-docs"
+	readTool := g.Node(readToolID)
+	if readTool == nil || readTool.Type != model.TypeTool || readTool.AttrBool("read_only_hint") != true || readTool.Sensitivity != "" {
+		t.Errorf("read tool = %+v", readTool)
+	}
+	writeToolID := "tool:mcpmap-https-mcp-example-test-mcp/run-shell"
+	writeTool := g.Node(writeToolID)
+	if writeTool == nil || writeTool.Sensitivity != "high" || writeTool.AttrBool("destructive_hint") != true {
+		t.Errorf("destructive tool = %+v", writeTool)
+	}
+	var readEdge, writeEdge *model.Edge
+	for i := range g.Edges {
+		e := g.Edges[i]
+		if e.From == mcpID && e.To == readToolID && e.Type == "exposes" {
+			readEdge = &g.Edges[i]
+		}
+		if e.From == mcpID && e.To == writeToolID && e.Type == "exposes" {
+			writeEdge = &g.Edges[i]
+		}
+	}
+	if readEdge == nil || !readEdge.Read || readEdge.Write {
+		t.Errorf("read tool edge = %+v", readEdge)
+	}
+	if writeEdge == nil || writeEdge.Read || !writeEdge.Write {
+		t.Errorf("write tool edge = %+v", writeEdge)
+	}
+
+	a2a := g.Node("agent:mcpmap-https-agent-example-test-well-known-agent-card-json")
+	if a2a == nil || a2a.Type != model.TypeAgent || !a2a.InternetExposed || a2a.Provider != "mcpmap" || a2a.Name != "release-agent (agent.example.test)" {
+		t.Errorf("A2A node = %+v", a2a)
+	}
+	if skills, ok := a2a.Attributes["mcpmap_skills"].([]string); !ok || len(skills) != 1 || skills[0] != "deploy" {
+		t.Errorf("A2A skills = %+v", a2a.Attributes)
+	}
+
+	oauth := g.Node("resource:mcpmap-https-agent-example-test-well-known-oauth-protected-resource")
+	if oauth == nil || oauth.Type != model.TypeResource || !oauth.InternetExposed ||
+		oauth.AttrString("mcpmap_issuer") != "https://auth.example.test" ||
+		oauth.AttrString("mcpmap_registration_endpoint") != "https://auth.example.test/register" {
+		t.Errorf("OAuth node = %+v", oauth)
+	}
+
+	candidate := g.Node("mcp:mcpmap-https-candidate-example-test-mcp")
+	if candidate == nil || candidate.InternetExposed || candidate.AttrString("mcpmap_state") != "candidate" {
+		t.Errorf("candidate node = %+v", candidate)
+	}
+
+	// Schema and JSON errors.
+	if err := ImportMCPMap(model.NewGraph(), []byte(`{"schema":"wrong"}`), "bad"); err == nil || !strings.Contains(err.Error(), "unsupported MCPMap inventory schema") {
+		t.Errorf("schema error = %v", err)
+	}
+	if err := ImportMCPMap(model.NewGraph(), []byte(`{not json`), "bad"); err == nil {
+		t.Error("expected JSON parse error")
 	}
 }
 

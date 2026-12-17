@@ -214,6 +214,40 @@ func TestSignVerifyAndVerifiedAnalyze(t *testing.T) {
 	}
 }
 
+func TestBuildWithMCPMap(t *testing.T) {
+	dir := t.TempDir()
+	invPath := filepath.Join(dir, "inventory.json")
+	const inv = `{"schema":"mcpmap.inventory/v1","engagement":"TEST","assets":[
+	  {"url":"https://mcp.example.test/mcp","host":"mcp.example.test","kind":"mcp","state":"reachable",
+	   "mcp":{"server_name":"docs","unauthenticated":true,"tools":[{"name":"search_docs","read_only_hint":true}]}}
+	]}`
+	if err := os.WriteFile(invPath, []byte(inv), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snap := filepath.Join(dir, "snapshot.json")
+	code, _, errOut := runCLI(t, "build", "--mcpmap", invPath, "--generated-at", "2026-12-17T00:00:00Z", "-o", snap)
+	if code != 0 {
+		t.Fatalf("build --mcpmap code=%d stderr=%s", code, errOut)
+	}
+	code, out, errOut := runCLI(t, "export", snap, "--format", "cypher")
+	if code != 0 {
+		t.Fatalf("export code=%d stderr=%s", code, errOut)
+	}
+	for _, want := range []string{
+		"MERGE (n:MCPServer {id: 'mcp:mcpmap-https-mcp-example-test-mcp'})",
+		"MERGE (n:Tool {id: 'tool:mcpmap-https-mcp-example-test-mcp/search-docs'})",
+		"MERGE (a)-[r:EXPOSES]->(b)",
+		"internet_exposed = true",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("cypher export missing %q:\n%s", want, out)
+		}
+	}
+	if code, _, _ := runCLI(t, "build", "--mcpmap", invPath, "-o", filepath.Join(dir, "x.json"), "--mcpmap", filepath.Join(dir, "missing.json")); code != exitError {
+		t.Errorf("missing mcpmap file exit = %d", code)
+	}
+}
+
 func TestExport(t *testing.T) {
 	snap := demo("snapshot.json")
 	code, out, errOut := runCLI(t, "export", snap, "--format", "cypher")
@@ -270,7 +304,7 @@ func TestUsageErrors(t *testing.T) {
 	if code, _, _ := runCLI(t, "analyze", "missing.json"); code != exitError {
 		t.Errorf("missing snapshot exit = %d", code)
 	}
-	if code, out, _ := runCLI(t, "version"); code != 0 || !strings.Contains(out, "aig 0.2.0") {
+	if code, out, _ := runCLI(t, "version"); code != 0 || !strings.Contains(out, "aig 0.3.0") {
 		t.Errorf("version output: %q", out)
 	}
 	if code, out, _ := runCLI(t, "help"); code != 0 || !strings.Contains(out, "aig build") {
