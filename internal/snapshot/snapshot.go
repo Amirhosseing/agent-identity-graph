@@ -179,14 +179,18 @@ func SignFile(snapshotPath, privPath, sigPath string, now time.Time) (Signature,
 		Signature:      base64.StdEncoding.EncodeToString(sig),
 		SignedAt:       now.UTC().Format(time.RFC3339),
 	}
-	b, err := json.MarshalIndent(out, "", "  ")
-	if err != nil {
-		return Signature{}, err
-	}
-	if err := writeFile(sigPath, append(b, '\n'), 0o644); err != nil {
+	if err := writeSignature(out, sigPath); err != nil {
 		return Signature{}, err
 	}
 	return out, nil
+}
+
+func writeSignature(sig Signature, sigPath string) error {
+	b, err := json.MarshalIndent(sig, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFile(sigPath, append(b, '\n'), 0o644)
 }
 
 // VerifyFile verifies a detached signature against the raw snapshot bytes.
@@ -199,6 +203,10 @@ func VerifyFile(snapshotPath, pubPath, sigPath string) (Signature, error) {
 	if err != nil {
 		return Signature{}, err
 	}
+	return verifyBytes(data, pubPath, rawSig)
+}
+
+func verifyBytes(data []byte, pubPath string, rawSig []byte) (Signature, error) {
 	var sig Signature
 	dec := json.NewDecoder(bytes.NewReader(rawSig))
 	dec.DisallowUnknownFields()
@@ -227,6 +235,73 @@ func VerifyFile(snapshotPath, pubPath, sigPath string) (Signature, error) {
 		return Signature{}, fmt.Errorf("ed25519 signature verification failed")
 	}
 	return sig, nil
+}
+
+// FileSigner signs arbitrary files/bytes (for example export JSON or CSV) as
+// detached signatures. Snapshots keep their own format via SignFile; this uses
+// the same Ed25519 key material with a generic file digest field.
+type FileSignature struct {
+	Schema    string `json:"schema"`
+	Algorithm string `json:"algorithm"`
+	KeyID     string `json:"key_id"`
+	SignedAt  string `json:"signed_at"`
+	File      string `json:"file"`
+	SHA256    string `json:"sha256"`
+	Signature string `json:"signature"`
+}
+
+// SignBytes creates a detached FileSignature over data.
+func SignBytes(name string, data []byte, privPath string, now time.Time) (FileSignature, error) {
+	priv, err := LoadPrivateKey(privPath)
+	if err != nil {
+		return FileSignature{}, err
+	}
+	pub := priv.Public().(ed25519.PublicKey)
+	digest := HashBytes(data)
+	return FileSignature{
+		Schema: "aig.file-signature/v1", Algorithm: "ed25519", KeyID: KeyID(pub),
+		SignedAt: now.UTC().Format(time.RFC3339), File: name, SHA256: digest,
+		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte("aig-file:"+digest))),
+	}, nil
+}
+
+// VerifyBytes validates a generic FileSignature (aig.file-signature/v1) over data.
+func VerifyBytes(data []byte, pubPath string, rawSig []byte) (FileSignature, error) {
+	var sig FileSignature
+	if err := json.Unmarshal(rawSig, &sig); err != nil {
+		return FileSignature{}, fmt.Errorf("parse signature: %w", err)
+	}
+	if sig.Schema != "aig.file-signature/v1" || sig.Algorithm != "ed25519" {
+		return FileSignature{}, fmt.Errorf("unsupported signature schema/algorithm: %q/%q", sig.Schema, sig.Algorithm)
+	}
+	pub, err := LoadPublicKey(pubPath)
+	if err != nil {
+		return FileSignature{}, err
+	}
+	if sig.KeyID != KeyID(pub) {
+		return FileSignature{}, fmt.Errorf("key mismatch: signature key %s, public key %s", sig.KeyID, KeyID(pub))
+	}
+	digest := HashBytes(data)
+	if !strings.EqualFold(sig.SHA256, digest) {
+		return FileSignature{}, fmt.Errorf("file hash mismatch: file is %s, signature is for %s", digest, sig.SHA256)
+	}
+	raw, err := base64.StdEncoding.DecodeString(sig.Signature)
+	if err != nil {
+		return FileSignature{}, fmt.Errorf("decode signature: %w", err)
+	}
+	if !ed25519.Verify(pub, []byte("aig-file:"+digest), raw) {
+		return FileSignature{}, fmt.Errorf("ed25519 signature verification failed")
+	}
+	return sig, nil
+}
+
+// WriteFileSignature writes a generic file signature to path.
+func WriteFileSignature(sig FileSignature, path string) error {
+	b, err := json.MarshalIndent(sig, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFile(path, append(b, '\n'), 0o644)
 }
 
 func writeFile(path string, data []byte, mode os.FileMode) error {

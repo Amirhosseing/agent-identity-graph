@@ -11,6 +11,13 @@ All notable changes to Agent Identity Graph are documented here. The format foll
 - Action/resource-level least-privilege diffs and transitive usage attribution.
 - GCP IAM, Entra ID/Okta and Vault policy importers.
 
+## [0.5.0] - 2026-12-17
+
+### Added
+
+- Detached signing for exports: `aig export ... -o FILE --sign-key PRIVATE [--signed-at RFC3339]` writes `FILE.sig` in `aig.file-signature/v1` (key ID, file name, SHA-256, Ed25519 signature over a domain-separated digest). Uses the same Ed25519 keys as snapshot signing; requires `--output FILE`. Combined with `--public-key`/`--sig`, the snapshot is verified before export and the export can be signed for downstream consumers.
+- `snapshot.SignBytes`/`VerifyBytes`/`WriteFileSignature` helpers and CLI tests for signed export files, tampering detection and usage errors.
+
 ## [0.4.0] - 2026-12-17
 
 ### Added
@@ -64,7 +71,8 @@ Initial alpha release.
 - No persistent server, live Neo4j/PostgreSQL store or multi-user web UI in this release; Neo4j import is via an exported Cypher script.
 - Usage attribution is direct (principal-only), not transitive.
 
-[Unreleased]: https://github.com/Amirhosseing/agent-identity-graph/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Amirhosseing/agent-identity-graph/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.2.0

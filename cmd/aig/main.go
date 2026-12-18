@@ -434,6 +434,8 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(output, "o", "", "write export to file (alias for --output)")
 	pubKey := fs.String("public-key", "", "verify snapshot signature with this Ed25519 public key before export")
 	sigPath := fs.String("sig", "", "detached signature file (default: <snapshot>.sig when --public-key is set)")
+	signKey := fs.String("sign-key", "", "optional Ed25519 private key: write a detached signature for the export file (<output>.sig)")
+	signedAt := fs.String("signed-at", "", "fixed RFC3339 signing time for --sign-key")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: aig export [flags] <snapshot.json>")
 		fs.PrintDefaults()
@@ -453,6 +455,9 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
+	if strings.TrimSpace(*signKey) != "" && (strings.TrimSpace(*output) == "" || *output == "-") {
+		return fail(stderr, fmt.Errorf("--sign-key requires --output FILE (the export is signed as written)"))
+	}
 	var content string
 	switch strings.ToLower(strings.TrimSpace(*format)) {
 	case "cypher", "neo4j":
@@ -468,6 +473,25 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	}
 	if err := writeOutput(*output, content, stdout); err != nil {
 		return fail(stderr, err)
+	}
+	if strings.TrimSpace(*signKey) != "" {
+		now := time.Now().UTC()
+		if strings.TrimSpace(*signedAt) != "" {
+			t, err := time.Parse(time.RFC3339, *signedAt)
+			if err != nil {
+				return fail(stderr, fmt.Errorf("invalid --signed-at: %w", err))
+			}
+			now = t
+		}
+		sig, err := snapshot.SignBytes(filepath.Base(*output), []byte(content), *signKey, now)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		sigFile := *output + ".sig"
+		if err := snapshot.WriteFileSignature(sig, sigFile); err != nil {
+			return fail(stderr, err)
+		}
+		fmt.Fprintf(stderr, "aig: export signed (%s), signature written to %s\n", sig.KeyID, sigFile)
 	}
 	return exitOK
 }

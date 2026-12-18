@@ -112,7 +112,7 @@ Inspect the demo case inputs in [`examples/demo/`](examples/demo/):
 | `aig analyze <snapshot>` | Run queries, render a report, optionally verify a signature and gate CI |
 | `aig queries` | List built-in queries with IDs, default severity and descriptions |
 | `aig explain <snapshot> <finding-id>` | Show one finding's full path, edge evidence, explanation and fix |
-| `aig export <snapshot> --format cypher\|json` | Export an idempotent Neo4j `MERGE` Cypher script (with optional signature verification) or canonical snapshot JSON |
+| `aig export <snapshot> --format cypher\|json [--sign-key PRIV]` | Export an idempotent Neo4j `MERGE` Cypher script (with optional signature verification) or canonical snapshot JSON; `--sign-key` writes a detached `aig.file-signature/v1` signature (`<output>.sig`) for the export file |
 | `aig snapshot keygen` | Generate an Ed25519 private/public key pair (PEM) |
 | `aig snapshot sign` / `verify` | Create or verify a detached signature over a snapshot file |
 | `aig snapshot hash` / `inspect` | Print the SHA-256 digest or a summary of a snapshot |

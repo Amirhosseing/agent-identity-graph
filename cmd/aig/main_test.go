@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Amirhosseing/agent-identity-graph/internal/snapshot"
 )
 
 func demo(name string) string {
@@ -250,6 +252,61 @@ func TestBuildWithMCPMap(t *testing.T) {
 	}
 }
 
+func TestExportSigning(t *testing.T) {
+	dir := t.TempDir()
+	priv := filepath.Join(dir, "aig-private.pem")
+	pub := filepath.Join(dir, "aig-public.pem")
+	if code, _, errOut := runCLI(t, "snapshot", "keygen", "--private", priv, "--public", pub); code != 0 {
+		t.Fatalf("keygen code=%d stderr=%s", code, errOut)
+	}
+	snap := demo("snapshot.json")
+	outFile := filepath.Join(dir, "aig.cypher")
+	code, _, errOut := runCLI(t, "export", snap, "--format", "cypher", "-o", outFile, "--sign-key", priv, "--signed-at", "2026-12-17T00:00:00Z")
+	if code != 0 {
+		t.Fatalf("signed export code=%d stderr=%s", code, errOut)
+	}
+	sigPath := outFile + ".sig"
+	rawSig, err := os.ReadFile(sigPath)
+	if err != nil {
+		t.Fatalf("export signature file missing: %v", err)
+	}
+	var sig struct {
+		Schema    string `json:"schema"`
+		Algorithm string `json:"algorithm"`
+		KeyID     string `json:"key_id"`
+		SignedAt  string `json:"signed_at"`
+		File      string `json:"file"`
+		SHA256    string `json:"sha256"`
+		Signature string `json:"signature"`
+	}
+	if err := json.Unmarshal(rawSig, &sig); err != nil {
+		t.Fatal(err)
+	}
+	if sig.Schema != "aig.file-signature/v1" || sig.Algorithm != "ed25519" || sig.KeyID == "" || sig.SignedAt != "2026-12-17T00:00:00Z" || sig.File != "aig.cypher" || sig.SHA256 == "" || sig.Signature == "" {
+		t.Errorf("export signature = %+v", sig)
+	}
+	data, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := snapshot.VerifyBytes(data, pub, rawSig)
+	if err != nil || verified.KeyID != sig.KeyID {
+		t.Errorf("VerifyBytes = %+v, %v", verified, err)
+	}
+	tampered := append(append([]byte(nil), data...), '\n')
+	if _, err := snapshot.VerifyBytes(tampered, pub, rawSig); err == nil || !strings.Contains(err.Error(), "hash mismatch") {
+		t.Errorf("tampered export error = %v", err)
+	}
+	// Signing requires a file output.
+	if code, _, _ := runCLI(t, "export", snap, "--sign-key", priv); code != exitError {
+		t.Errorf("--sign-key without --output exit = %d", code)
+	}
+	// Invalid format and snapshot signing still work alongside.
+	if code, _, _ := runCLI(t, "export", snap, "--format", "xml", "-o", filepath.Join(dir, "x.xml"), "--sign-key", priv); code != exitError {
+		t.Errorf("invalid format with sign-key exit = %d", code)
+	}
+}
+
 func TestCollectK8sCLI(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer cli-token" {
@@ -357,7 +414,7 @@ func TestUsageErrors(t *testing.T) {
 	if code, _, _ := runCLI(t, "analyze", "missing.json"); code != exitError {
 		t.Errorf("missing snapshot exit = %d", code)
 	}
-	if code, out, _ := runCLI(t, "version"); code != 0 || !strings.Contains(out, "aig 0.4.0") {
+	if code, out, _ := runCLI(t, "version"); code != 0 || !strings.Contains(out, "aig 0.5.0") {
 		t.Errorf("version output: %q", out)
 	}
 	if code, out, _ := runCLI(t, "help"); code != 0 || !strings.Contains(out, "aig build") {
