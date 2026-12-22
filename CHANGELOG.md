@@ -4,6 +4,10 @@ All notable changes to Agent Identity Graph are documented here. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Release workflow now attests every archive and `checksums.txt` with GitHub build provenance (`actions/attest-build-provenance`, keyless OIDC); verify a downloaded archive with `gh attestation verify <archive> --repo Amirhosseing/agent-identity-graph` (applies to releases tagged after this change).
+
 ### Planned
 
 - Opt-in read-only live collectors for AWS IAM and GitHub org (GET-only, bounded, token from environment); Entra/Okta and CloudTrail JSONL import.
