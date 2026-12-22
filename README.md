@@ -26,13 +26,15 @@ Agent Identity Graph maps AI agents, MCP servers, tools, credentials, CI workflo
 
 ## Project status
 
-**Alpha (`v0.4.0`).** The graph builder, read-only importers (including external MCPMap inventories), read-only live Kubernetes RBAC collector, 10 path queries, Ed25519 snapshot signing, Neo4j Cypher export, and text/JSON/SARIF/Markdown/HTML reports are implemented and tested.
+**Alpha (`v0.6.0`).** The graph builder, read-only importers (including external MCPMap inventories), read-only live Kubernetes RBAC collector, 11 path queries, snapshot drift reports, least-privilege proposals (Terraform/JSON), Ed25519 snapshot signing, Neo4j Cypher export, and text/JSON/SARIF/Markdown/HTML reports are implemented and tested.
 
 - **44 nodes, 56 edges, 7 usage events** in the included demo snapshot
-- **10 / 10 built-in queries** produce explained findings on the demo
-- **22 demo findings**: 13 critical, 6 high, 3 medium
+- **11 / 11 built-in queries** produce explained findings on the demo
+- **42 demo findings**: 13 critical, 18 high, 11 medium (includes 20 `AIG-011` unused-grant findings)
+- **21 least-privilege proposals** for the demo (1 wildcard scoping, 4 action pruning, 16 unused-grant removals)
+- `aig diff` deterministic text/JSON snapshot drift with node/edge/usage changes and risk delta
 - Ed25519 snapshot sign/verify, tamper detection and verified analysis
-- Unit, integration and CLI tests across importer, model, analysis, report, snapshot and CLI layers
+- Unit, integration and CLI tests across importer, model, analysis, report, snapshot, drift, least-privilege and CLI layers
 
 It is intentionally **offline and snapshot-based** in this release: it reads exported JSON, does not call cloud APIs, does not store secrets, and does not run an always-on server. See [Limits and roadmap](#limits-and-roadmap).
 
@@ -47,9 +49,11 @@ It is intentionally **offline and snapshot-based** in this release: it reads exp
   - Usage events (JSON/JSONL) for granted-vs-used analysis
 - **Collects Kubernetes RBAC live, read-only** (`aig collect k8s`): GET-only requests to the Kubernetes API for ClusterRoles, Roles, bindings and ServiceAccounts, emitted as a `--k8s` export; optional bearer token, token file and CA bundle.
 - **Expands wildcard policies** into explicit `Policy -> Resource` edges only within the matching provider and cluster scope.
-- **Runs 10 built-in path queries** for admin reach, secret reach, internet-exposed production paths, MCP production writes, CI admin, public trust, cross-account role assumption, dormant admin roles, unused sensitive credentials and credential blast radius.
+- **Runs 11 built-in path queries** for admin reach, secret reach, internet-exposed production paths, MCP production writes, CI admin, public trust, cross-account role assumption, dormant admin roles, unused sensitive credentials, credential blast radius and unused granted permissions.
 - **Explains every finding** with the exact node/edge path, edge-covered actions/flags, why it matters and how to remediate it.
-- **Compares granted vs used** access using usage events; identifies dormant admin roles and unused sensitive credentials.
+- **Compares granted vs used** access using usage events; identifies dormant admin roles, unused sensitive credentials and granted actions never exercised on their target resource (`AIG-011`).
+- **Detects snapshot drift** (`aig diff`): added/removed/changed nodes and edges, added/removed usage events and the resulting finding/risk delta, with `--fail-on-drift` / `--fail-on-risk` CI gates.
+- **Generates least-privilege proposals** (`aig least-privilege`): scopes wildcard/admin grants to actions observed in usage, prunes unused actions, and removes unused grants as reviewable Terraform HCL or JSON.
 - **Signs and verifies snapshots** with Ed25519, and refuses verified analysis when the snapshot changed.
 - **Renders reports** as text, JSON, SARIF 2.1.0, Markdown and self-contained HTML.
 - **Treats exported inputs as untrusted data:** no cloud calls, no command execution, no telemetry, and no secrets required.
@@ -88,6 +92,13 @@ go test ./...
 
 # Explain one finding (IDs come from analyze --out json)
 ./bin/aig explain snapshot.json AIG-001-6d0a4041
+
+# Compare two snapshots (drift + risk delta); gates exit 2
+./bin/aig diff old-snapshot.json snapshot.json --out json --fail-on-drift
+
+# Generate reviewable least-privilege proposals (Terraform HCL or JSON)
+./bin/aig least-privilege snapshot.json --out terraform --output proposals.tf
+./bin/aig least-privilege snapshot.json --out json --output proposals.json
 ```
 
 On Windows PowerShell, use `.\bin\aig.exe`.
@@ -110,13 +121,15 @@ Inspect the demo case inputs in [`examples/demo/`](examples/demo/):
 | `aig build` | Import exports into one graph, expand wildcards, save a deterministic snapshot |
 | `aig collect k8s` | Read-only GET collector for live Kubernetes RBAC + ServiceAccounts, writing a `--k8s` export |
 | `aig analyze <snapshot>` | Run queries, render a report, optionally verify a signature and gate CI |
+| `aig diff <old> <new>` | Compare snapshots (nodes, edges, usage) and analysis risk delta; emits `text` or `json` (`agent-identity-graph.drift/v1`) |
+| `aig least-privilege <snapshot>` | Derive scoped-policy / unused-grant proposals; emits `terraform` (default) or `json` (`agent-identity-graph.least-privilege/v1`), optionally verifying a snapshot signature |
 | `aig queries` | List built-in queries with IDs, default severity and descriptions |
 | `aig explain <snapshot> <finding-id>` | Show one finding's full path, edge evidence, explanation and fix |
 | `aig export <snapshot> --format cypher\|json [--sign-key PRIV]` | Export an idempotent Neo4j `MERGE` Cypher script (with optional signature verification) or canonical snapshot JSON; `--sign-key` writes a detached `aig.file-signature/v1` signature (`<output>.sig`) for the export file |
 | `aig snapshot keygen` | Generate an Ed25519 private/public key pair (PEM) |
 | `aig snapshot sign` / `verify` | Create or verify a detached signature over a snapshot file |
 | `aig snapshot hash` / `inspect` | Print the SHA-256 digest or a summary of a snapshot |
-| `aig doctor` | Validate the demo snapshot, run all queries and require demo coverage 10/10 |
+| `aig doctor` | Validate the demo snapshot, run all queries and require demo coverage 11/11 |
 | `aig version` | Print version, commit and build date |
 
 Flags may appear before or after positional arguments: `aig analyze snapshot.json --out json` and `aig analyze --out json snapshot.json` both work.
@@ -127,9 +140,9 @@ Flags may appear before or after positional arguments: `aig analyze snapshot.jso
 |---:|---|
 | `0` | Success |
 | `1` | Usage/runtime error, verification failure, unknown finding, or missing required input |
-| `2` | `analyze` findings met the `--fail-on` threshold (default `high`) |
+| `2` | `analyze` findings met the `--fail-on` threshold (default `high`); `diff` met `--fail-on-drift` or `--fail-on-risk` |
 
-Use `--fail-on none` to always exit `0` after a successful scan.
+Use `--fail-on none` to always exit `0` after a successful scan. `diff` exits `0` by default even when drift exists unless a gate flag is set.
 
 ## Built-in queries
 
@@ -145,6 +158,7 @@ Use `--fail-on none` to always exit `0` after a successful scan.
 | AIG-008 | medium | Dormant administrative role | Admin Role with no usage events (marked `unused`) |
 | AIG-009 | medium | Sensitive credential is never used | Sensitive Credential with no usage events (marked `unused`) |
 | AIG-010 | high | Credential can reach an administrative role | Credential → … → admin Role |
+| AIG-011 | medium (high for wildcard/admin) | Granted permission is never used | Usage events exist and a Credential `grants` / Policy `allows` action on a resource is never exercised by the owning principal(s) |
 
 Path queries are explained in [docs/queries.md](docs/queries.md). Each finding includes:
 
@@ -154,6 +168,40 @@ Path queries are explained in [docs/queries.md](docs/queries.md). Each finding i
 - `steps[]` with node IDs, types, names, environment, edge type, actions, evidence and write/admin/public flags
 
 When multiple paths reach the same rule/start/target, `analyze` keeps the **shortest** path; this keeps reports readable while preserving blast-radius coverage. The HTML report includes every finding's path and remediation.
+
+## Snapshot drift
+
+`aig diff <old.json> <new.json>` compares two snapshots deterministically:
+
+- **Nodes:** added/removed nodes and field-level changes (including `attributes.*`).
+- **Edges:** added/removed edges and changes to actions, conditions, flags or evidence.
+- **Usage:** added/removed usage events (multiset comparison).
+- **Risk delta:** runs the built-in queries on both snapshots and reports added/removed findings, severity changes, per-severity deltas and a weighted risk score (`critical=10, high=5, medium=2, low=1`, `direction: increased|decreased|unchanged`).
+
+```sh
+aig diff old.json new.json                    # text report
+aig diff old.json new.json --out json         # agent-identity-graph.drift/v1
+aig diff old.json new.json --fail-on-drift    # exit 2 on node/edge/usage/finding drift
+aig diff old.json new.json --fail-on-risk     # exit 2 only when weighted risk increased
+```
+
+Provenance-only differences are ignored for node/edge change detection: `generated_at`, snapshot `sources` and per-node/edge `source` labels do not count as drift, so rebuilding the same graph from another checkout path compares cleanly. The full risk delta also lets you diff analysis results between report runs.
+
+## Least-privilege proposals
+
+`aig least-privilege <snapshot> [--out terraform|json]` turns the graph and usage events into deterministic, reviewable proposals (IDs like `LP-xxxxxxxx`, severity, rationale and action lists):
+
+- **`scope_admin_policy`** (high): a wildcard/admin grant that is exercised on a resource is replaced by the actions actually observed in usage on that resource.
+- **`remove_unused_actions`** (medium): some granted actions were observed, others were never exercised; keep the observed ones and drop the rest.
+- **`remove_unused_grant`** (medium, high for wildcard/admin): no usage event exercises any granted action on that resource; remove the grant (or the whole policy if all its grants are unused).
+
+```sh
+aig least-privilege snapshot.json --out json --output proposals.json
+aig least-privilege snapshot.json --out terraform --output proposals.tf
+aig least-privilege snapshot.json --public-key aig-public.pem --sig snapshot.json.sig --out json
+```
+
+The Terraform output contains commented proposal details for every change, ready-to-review replacement `aws_iam_policy` resources (with `jsonencode` policy documents rebuilt from all remaining grants on affected AWS policies, scoped `Action`/`Resource` statements and unique `Sid`s), and manual-review comment blocks for credential grants and Kubernetes RBAC policies. Proposals are offline recommendations only — the command never calls a cloud API and changes no state; review and apply through your normal IaC/change process. Without usage events, no proposals are generated.
 
 ## Snapshot signing and trusted analysis
 
@@ -221,7 +269,9 @@ Usage events (JSON/JSONL) ──► granted-vs-used ◄────────�
                                                          │
                                ┌─────────────────────────┼─────────────────────────┐
                                ▼                         ▼                         ▼
-                     Ed25519 sign/verify       10 path-query analyses      HTML / SARIF reports
+                     Ed25519 sign/verify       11 path-query analyses      HTML / SARIF reports
+                                                         │
+                                        diff · least-privilege proposals
 ```
 
 The engine, graph model and ID conventions are documented in [docs/graph-model.md](docs/graph-model.md).
@@ -237,8 +287,9 @@ The demo models a realistic agentic platform with several intentional identity f
 - `legacy-admin-key` maps to `partner-admin`.
 - `mcp-docs-token` is sensitive and unused.
 - `dev-assistant` only reaches a low-sensitivity dev bucket and produces no findings.
+- Usage events exercise only a subset of granted actions: `github-app-release` uses `contents:write` but not `pull_requests:write`, `support-mcp-token` uses `rds:DescribeDBInstances` but not `rds:StartExportTask`, `partner-admin` uses only `s3:GetObject` on `prod-config-secret`, and most wildcard admin grants are never exercised (`AIG-011`).
 
-Run `aig analyze examples/demo/snapshot.json --fail-on none` to see all 22 findings and their paths.
+Run `aig analyze examples/demo/snapshot.json --fail-on none` to see all 42 findings and their paths, then `aig least-privilege examples/demo/snapshot.json` to review the 21 resulting proposals.
 
 ## Rego policy pack
 
@@ -258,7 +309,10 @@ agent-identity-graph/
 ├── internal/
 │   ├── model/                  # node/edge/snapshot types, graph operations, action classification
 │   ├── importer/               # GitHub, agent, AWS, Kubernetes, agent-preflight, usage importers
-│   ├── analyze/                # 10 path queries, path DFS, findings, explanations
+│   ├── analyze/                # 11 path queries, path DFS, findings, explanations
+│   ├── grants/                 # usage attribution for grant edges (AIG-011 + least-privilege)
+│   ├── drift/                  # snapshot diff + risk delta (text/JSON)
+│   ├── leastpriv/              # least-privilege proposals (JSON + Terraform HCL)
 │   ├── report/                 # text, JSON, SARIF, Markdown, HTML renderers
 │   ├── snapshot/               # deterministic save/load, hash, Ed25519 keygen/sign/verify
 │   └── version/
@@ -276,16 +330,20 @@ agent-identity-graph/
 - AWS/GCP/Azure IAM evaluation is simplified: explicit `Allow` statements with `Action`/`Resource`, trust `Principal` and `Condition` capture; `Deny`, `NotAction`, `NotResource`, permission boundaries, SCPs and resource policies are not evaluated.
 - Role chaining is captured from `trust_policy` principals and explicit role references; service control policies and session policies are not modeled.
 - Kubernetes RBAC supports ServiceAccount/User/Group bindings, namespaced/cluster roles and wildcard resources; admission, Pod Security and workload manifests are not imported.
-- Usage data is batch ETL, not streaming; a role is "used" only if a usage event names it as `principal`.
+- Usage data is batch ETL, not streaming. `AIG-008`/`AIG-009` use direct principal matching; `AIG-011` and least-privilege proposals match granted actions per principal, resource and action name, with one-hop attribution from a credential to the role it `maps_to`. Actions observed only on another resource do not exercise a grant, and an empty `resource` in a usage event matches nothing. Wildcard actions (`*`, `service:*`) count as exercised when a usage action matching them is observed for the owning principal(s) on that resource.
+- Drift and least-privilege outputs are deterministic for a fixed snapshot; least-privilege Terraform output renders replacement `aws_iam_policy` resources only for AWS policies. Credential-grant and Kubernetes proposals are emitted as manual-review comments because applying them requires environment-specific attachment/binding context, and no `terraform` binary is invoked or required.
+- Snapshot drift ignores provenance-only fields (`generated_at`, `sources`, per-node/edge `source`) and compares analysis risk by finding ID and severity; it is not a semantic IAM equivalence checker.
 - No persistent server, live Neo4j connection, PostgreSQL store or multi-user web UI; `aig export --format cypher` generates a reviewable, idempotent Neo4j `MERGE` script for import via `cypher-shell`, and reports are static HTML/JSON/SARIF.
 - MCPMap-imported external assets use `mcpmap-`-prefixed node IDs (`mcp:mcpmap-...`, `agent:mcpmap-...`, `resource:mcpmap-...`) so they are never silently merged with internal nodes that share a display name. They appear as external MCP/A2A/OAuth inventory in the graph; cross-linking to internal agents/roles requires additional evidence or importer mappings.
 - Heuristic path queries can produce multiple findings per resource (for example a wildcard admin role reaching every production resource). Findings are investigative leads, not proof of exploitability.
 
-**Roadmap:**
+**Delivered so far:** offline importers + Kubernetes RBAC collector (v0.4), MCPMap import/correlation (v0.3/v0.4), signed exports (v0.5), snapshot drift, action/resource-level unused-grant analysis (`AIG-011`) and least-privilege Terraform/JSON proposals (v0.6).
 
-- v0.4: live read-only AWS IAM, GitHub org and Entra/Okta collectors; JSONL usage import for CloudTrail.
-- v0.5: Optional PostgreSQL-backed snapshot store, live Neo4j sync, OIDC SSO for a read-only web UI.
-- v0.6: least-privilege diff generation (Terraform/IAM policy proposals), unused-grant analysis at action/resource level, snapshot drift between builds.
+**Roadmap (not yet implemented):**
+
+- Opt-in, read-only live collectors for AWS IAM and GitHub org (GET-only, token from environment, bounded pagination), following the `aig collect k8s` pattern; Entra/Okta and CloudTrail JSONL import.
+- Transitive multi-hop usage attribution and time-window filtering for unused-grant/least-privilege analysis; change-aware drift over historical snapshot stores.
+- Optional PostgreSQL snapshot store, live Neo4j sync and OIDC SSO for a read-only web UI.
 - Later: GCP IAM and Azure RBAC/Entra connectors, permission boundaries/SCPs, OPA/Rego-compiled query layer, Jira/Slack workflow integrations.
 
 See [CHANGELOG.md](CHANGELOG.md) for release notes.

@@ -16,7 +16,9 @@ import (
 
 	"github.com/Amirhosseing/agent-identity-graph/internal/analyze"
 	"github.com/Amirhosseing/agent-identity-graph/internal/collect"
+	"github.com/Amirhosseing/agent-identity-graph/internal/drift"
 	"github.com/Amirhosseing/agent-identity-graph/internal/importer"
+	"github.com/Amirhosseing/agent-identity-graph/internal/leastpriv"
 	"github.com/Amirhosseing/agent-identity-graph/internal/model"
 	"github.com/Amirhosseing/agent-identity-graph/internal/report"
 	"github.com/Amirhosseing/agent-identity-graph/internal/snapshot"
@@ -61,6 +63,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdCollect(rest, stdout, stderr)
 	case "analyze":
 		return cmdAnalyze(rest, stdout, stderr)
+	case "diff":
+		return cmdDiff(rest, stdout, stderr)
+	case "least-privilege":
+		return cmdLeastPrivilege(rest, stdout, stderr)
 	case "queries":
 		return cmdQueries(rest, stdout, stderr)
 	case "export":
@@ -88,6 +94,9 @@ Commands:
   build      Build a signed-ready graph snapshot from read-only exports
   collect    Read-only live collectors that emit existing export formats (k8s)
   analyze    Run built-in path queries against a snapshot and render findings
+  diff       Compare two snapshots and report node/edge/usage/risk drift
+  least-privilege
+             Derive scoped policy and unused-grant proposals (Terraform or JSON)
   queries    List built-in identity path queries
   export     Export a snapshot for Neo4j (Cypher) or canonical snapshot JSON
   explain    Explain one finding and its full graph path
@@ -117,11 +126,14 @@ Examples:
   aig analyze snapshot.json --out sarif --output aig.sarif --fail-on none
   aig export snapshot.json --format cypher --output aig.cypher
   aig explain snapshot.json AIG-001-xxxxxxxx
+  aig diff old-snapshot.json new-snapshot.json --out json --fail-on-drift
+  aig least-privilege snapshot.json --out terraform --output proposals.tf
 
 Exit codes:
   0  success
   1  usage/runtime error, failed verification, or unknown finding
-  2  analyze findings met the --fail-on threshold
+  2  analyze findings met the --fail-on threshold, or "aig diff" met
+     --fail-on-drift / --fail-on-risk
 `)
 }
 
@@ -567,6 +579,135 @@ func cmdAnalyze(args []string, stdout, stderr io.Writer) int {
 		if analyze.MeetsThreshold(f.Severity, *failOn) {
 			return exitFindings
 		}
+	}
+	return exitOK
+}
+
+// ---------- diff ----------
+
+func validDiffFormat(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "text", "json":
+		return true
+	default:
+		return false
+	}
+}
+
+func cmdDiff(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("diff", stderr)
+	outFmt := fs.String("out", "text", "output format: text or json")
+	output := fs.String("output", "", "write report to file instead of stdout")
+	fs.StringVar(output, "o", "", "write report to file (alias for --output)")
+	failOnDrift := fs.Bool("fail-on-drift", false, "exit 2 if nodes, edges, usage or risk findings changed")
+	failOnRisk := fs.Bool("fail-on-risk", false, "exit 2 if the weighted risk score increased")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig diff [flags] <old.json> <new.json>")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) != 2 {
+		fs.Usage()
+		return exitError
+	}
+	if !validDiffFormat(*outFmt) {
+		return fail(stderr, fmt.Errorf("invalid --out %q (want text or json)", *outFmt))
+	}
+	oldG, _, err := snapshot.Load(positional[0])
+	if err != nil {
+		return fail(stderr, err)
+	}
+	newG, _, err := snapshot.Load(positional[1])
+	if err != nil {
+		return fail(stderr, err)
+	}
+	rep, err := drift.Compare(oldG, newG, drift.NewInput(positional[0], oldG), drift.NewInput(positional[1], newG), version.Version)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	var content string
+	if strings.EqualFold(strings.TrimSpace(*outFmt), "json") {
+		content, err = drift.RenderJSON(rep)
+		if err != nil {
+			return fail(stderr, err)
+		}
+	} else {
+		content = drift.RenderText(rep)
+	}
+	if err := writeOutput(*output, content, stdout); err != nil {
+		return fail(stderr, err)
+	}
+	if *output != "" && *output != "-" {
+		fmt.Fprintf(stderr, "aig: drift=%v findings %+d; report written to %s\n", rep.HasDrift, rep.Summary.FindingsAdded-rep.Summary.FindingsRemoved, *output)
+	}
+	if *failOnDrift && (rep.HasDrift || rep.Summary.FindingsAdded > 0 || rep.Summary.FindingsRemoved > 0 || rep.Summary.FindingsSeverityChanged > 0) {
+		return exitFindings
+	}
+	if *failOnRisk && rep.Risk.Direction == "increased" {
+		return exitFindings
+	}
+	return exitOK
+}
+
+// ---------- least-privilege ----------
+
+func cmdLeastPrivilege(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("least-privilege", stderr)
+	outFmt := fs.String("out", "terraform", "output format: terraform or json")
+	output := fs.String("output", "", "write proposals to file instead of stdout")
+	fs.StringVar(output, "o", "", "write proposals to file (alias for --output)")
+	pubKey := fs.String("public-key", "", "verify snapshot signature with this Ed25519 public key before generating proposals")
+	sigPath := fs.String("sig", "", "detached signature file (default: <snapshot>.sig when --public-key is set)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig least-privilege [flags] <snapshot.json>")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) != 1 {
+		fs.Usage()
+		return exitError
+	}
+	format := strings.ToLower(strings.TrimSpace(*outFmt))
+	if format != "terraform" && format != "json" {
+		return fail(stderr, fmt.Errorf("invalid --out %q (want terraform or json)", *outFmt))
+	}
+	snapPath := positional[0]
+	verifyPub := strings.TrimSpace(*pubKey)
+	verifySig := strings.TrimSpace(*sigPath)
+	if verifyPub != "" && verifySig == "" {
+		verifySig = snapPath + ".sig"
+	}
+	g, err := loadVerified(snapPath, verifyPub, verifySig)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	plan := leastpriv.Build(g, version.Version)
+	var content string
+	if format == "json" {
+		content, err = leastpriv.RenderJSON(plan)
+		if err != nil {
+			return fail(stderr, err)
+		}
+	} else {
+		content = leastpriv.RenderTerraform(g, plan)
+	}
+	if err := writeOutput(*output, content, stdout); err != nil {
+		return fail(stderr, err)
+	}
+	if *output != "" && *output != "-" {
+		fmt.Fprintf(stderr, "aig: %d least-privilege proposal(s); output written to %s\n", plan.Summary.Total, *output)
 	}
 	return exitOK
 }

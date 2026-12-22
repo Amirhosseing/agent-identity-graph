@@ -17,8 +17,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.27.5"
           cache: true
@@ -33,8 +33,8 @@ jobs:
     name: demo analysis and report artifacts
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.27.5"
           cache: true
@@ -61,12 +61,20 @@ jobs:
           ./bin/aig analyze examples/demo/snapshot.json --out sarif --output aig.sarif --fail-on none
           ./bin/aig analyze examples/demo/snapshot.json --out html --output aig-report.html --fail-on none
           ./bin/aig analyze examples/demo/snapshot.json --out json --output aig-report.json --fail-on none
+      - name: Drift and least-privilege smoke
+        run: |
+          ./bin/aig diff examples/demo/snapshot.json rebuilt.json --out json --output drift.json --fail-on-drift --fail-on-risk
+          ./bin/aig least-privilege examples/demo/snapshot.json --out terraform --output least-privilege.tf
+          ./bin/aig least-privilege examples/demo/snapshot.json --out json --output least-privilege.json
       - name: Upload demo artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: aig-demo-artifacts
           path: |
             aig.sarif
             aig-report.html
             aig-report.json
+            drift.json
+            least-privilege.tf
+            least-privilege.json
             examples/demo/snapshot.json

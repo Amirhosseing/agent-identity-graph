@@ -26,7 +26,7 @@ func demoReport(t *testing.T) Report {
 
 func TestRenderFormats(t *testing.T) {
 	r := demoReport(t)
-	if r.Schema != "agent-identity-graph.report/v1" || len(r.Findings) != 22 || r.Queries != 10 {
+	if r.Schema != "agent-identity-graph.report/v1" || len(r.Findings) != 42 || r.Queries != 11 {
 		t.Fatalf("unexpected report summary: schema=%s findings=%d queries=%d", r.Schema, len(r.Findings), r.Queries)
 	}
 	js, err := RenderJSON(r)
@@ -38,11 +38,11 @@ func TestRenderFormats(t *testing.T) {
 		t.Fatalf("invalid JSON: %v", err)
 	}
 	text := RenderText(r)
-	if !strings.Contains(text, "Findings: 22") || !strings.Contains(text, "AIG-006") || !strings.Contains(text, "why:") {
+	if !strings.Contains(text, "Findings: 42") || !strings.Contains(text, "AIG-006") || !strings.Contains(text, "AIG-011") || !strings.Contains(text, "why:") {
 		t.Errorf("text report missing content")
 	}
 	md := RenderMarkdown(r)
-	if !strings.HasPrefix(md, "# Agent Identity Graph report") || !strings.Contains(md, "critical 13") || !strings.Contains(md, "high 6") {
+	if !strings.HasPrefix(md, "# Agent Identity Graph report") || !strings.Contains(md, "critical 13") || !strings.Contains(md, "high 18") || !strings.Contains(md, "medium 11") {
 		t.Errorf("unexpected markdown report")
 	}
 	html, err := RenderHTML(r)
@@ -70,7 +70,7 @@ func TestRenderFormats(t *testing.T) {
 	if err := json.Unmarshal([]byte(sarif), &doc); err != nil {
 		t.Fatalf("invalid SARIF JSON: %v", err)
 	}
-	if doc.Version != "2.1.0" || len(doc.Runs) != 1 || len(doc.Runs[0].Tool.Driver.Rules) != 10 || len(doc.Runs[0].Results) != 22 {
+	if doc.Version != "2.1.0" || len(doc.Runs) != 1 || len(doc.Runs[0].Tool.Driver.Rules) != 11 || len(doc.Runs[0].Results) != 42 {
 		t.Errorf("unexpected SARIF structure: version=%s runs=%d", doc.Version, len(doc.Runs))
 	}
 }

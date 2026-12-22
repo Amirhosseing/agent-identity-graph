@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/Amirhosseing/agent-identity-graph/internal/model"
@@ -229,11 +228,4 @@ func addSource(g *model.Graph, source string) {
 		}
 	}
 	g.Sources = append(g.Sources, source)
-}
-
-func sourceLabel(source, path string) string {
-	if p := filepath.ToSlash(path); p != "" {
-		return source + ":" + p
-	}
-	return source
 }

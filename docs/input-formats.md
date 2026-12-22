@@ -276,9 +276,11 @@ Usage powers:
 
 - `AIG-008`: admin role with no usage event naming it as principal.
 - `AIG-009`: sensitive credential with no usage event naming it as principal.
-- `snapshot.json` keeps the full usage event list for future action/resource-level least-privilege diffing.
+- `AIG-011`: granted actions on a `Credential -[grants]-> Resource` or `Policy -[allows]-> Resource` edge that no usage event exercises, matched per owning principal, target resource ID and action name. A policy's owning principals are its attached role(s) plus credentials that `maps_to` those roles (one-hop attribution). A wildcard action (`*`, `service:*`) is reported unused only when no matching action is observed for the owning principals on that resource.
+- `aig least-privilege`: uses the same attribution to propose scoped wildcard policies (observed actions only), unused-action pruning and unused-grant removal.
+- `snapshot.json` keeps the full usage event list so snapshots can be diffed and re-analyzed offline.
 
-**Limitation:** a resource being touched by an agent does not mark a role as "used" transitively. Export usage events per principal (credential, role, workflow, agent) you want counted. Roadmap v0.4 adds transitive and pair-level usage attribution.
+**Limitation:** multi-hop/transitive attribution is not modeled. Usage events for an agent, workflow or service-account identity do not mark a credential or role as used unless the event names the credential/role itself (or the credential `maps_to` the policy's role for `AIG-011`/least-privilege). Resource matching requires `resource` to resolve to the grant's target node; events with an empty `resource` or `action` do not exercise a grant. Export usage events per principal you want counted and cover a full observation window (30+ days recommended).
 
 ## Example export checklist
 

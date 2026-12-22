@@ -125,7 +125,13 @@ Serialization rules:
 - `IsUsed(id)` checks direct usage only.
 - A dormant admin role (`AIG-008`) is a Role where `roleIsAdmin` is true and `IsUsed(role.ID)` is false.
 - An unused sensitive credential (`AIG-009`) is a Credential with `attributes.sensitive == true` or sensitivity `high+` where `IsUsed(cred.ID)` is false.
-- Usage events are not deleted when they reference nodes that do not exist (for example a principal from an unimported account); they simply don't mark any imported node as used. **Limitation:** usage is not attributed transitively through paths.
+- An unused grant (`AIG-011`) is a `Credential -[grants]-> Resource` or `Policy -[allows]-> Resource` edge action never exercised by usage events for its owning principals on that exact target resource. Policy owners include attached roles and credentials that `maps_to` those roles (one hop). See [queries.md](queries.md#aig-011--granted-permission-is-never-used).
+- Usage events are not deleted when they reference nodes that do not exist (for example a principal from an unimported account); they simply don't mark any imported node as used. **Limitation:** usage is not attributed transitively through multi-hop paths.
+
+## Snapshot drift and least-privilege outputs
+
+- `aig diff old.json new.json` parses both snapshots with the same strict loader, compares nodes/edges/usage deterministically and runs the built-in queries on both graphs to compute the risk delta. Provenance-only fields (`generated_at`, `sources`, node/edge `source`) are excluded from node/edge change detection. Output schema: `agent-identity-graph.drift/v1` (JSON) or text.
+- `aig least-privilege snapshot.json [--out terraform|json]` reads the graph and usage events only; it never calls a cloud API or executes Terraform. JSON schema: `agent-identity-graph.least-privilege/v1` with one proposal per affected grant edge (deterministic `LP-<8 hex>` ID, type, severity, rationale, current/keep/remove/observed actions). Terraform output rebuilds replacement `aws_iam_policy` resources for affected AWS policies from all remaining grants and emits manual-review comments for credential and Kubernetes proposals.
 
 ## Snapshot signing
 

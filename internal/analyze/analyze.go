@@ -28,18 +28,19 @@ type PathStep struct {
 
 // Finding is one graph-derived risk with an explainable path.
 type Finding struct {
-	ID          string     `json:"id"`
-	RuleID      string     `json:"rule_id"`
-	Title       string     `json:"title"`
-	Severity    string     `json:"severity"`
-	Summary     string     `json:"summary"`
-	Explanation string     `json:"explanation"`
-	Remediation string     `json:"remediation"`
-	Start       string     `json:"start"`
-	Target      string     `json:"target,omitempty"`
-	Unused      bool       `json:"unused,omitempty"`
-	Tags        []string   `json:"tags,omitempty"`
-	Steps       []PathStep `json:"steps"`
+	ID            string     `json:"id"`
+	RuleID        string     `json:"rule_id"`
+	Title         string     `json:"title"`
+	Severity      string     `json:"severity"`
+	Summary       string     `json:"summary"`
+	Explanation   string     `json:"explanation"`
+	Remediation   string     `json:"remediation"`
+	Start         string     `json:"start"`
+	Target        string     `json:"target,omitempty"`
+	Unused        bool       `json:"unused,omitempty"`
+	UnusedActions []string   `json:"unused_actions,omitempty"`
+	Tags          []string   `json:"tags,omitempty"`
+	Steps         []PathStep `json:"steps"`
 }
 
 // PathString renders a compact, human-readable path.
@@ -142,13 +143,6 @@ func lastNode(g *model.Graph, steps []PathStep) *model.Node {
 		return nil
 	}
 	return g.Node(steps[len(steps)-1].NodeID)
-}
-
-func firstNode(g *model.Graph, steps []PathStep) *model.Node {
-	if len(steps) == 0 {
-		return nil
-	}
-	return g.Node(steps[0].NodeID)
 }
 
 func pathHasWrite(steps []PathStep) bool {

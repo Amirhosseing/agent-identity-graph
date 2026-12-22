@@ -1,6 +1,6 @@
 # Built-in path queries
 
-`aig analyze` runs ten graph queries. Each finding has a deterministic ID, a full node/edge path, an explanation, a remediation and tags. Query code lives in [`internal/analyze/queries.go`](../internal/analyze/queries.go); shared path logic is in [`internal/analyze/analyze.go`](../internal/analyze/analyze.go).
+`aig analyze` runs eleven graph queries. Each finding has a deterministic ID, a full node/edge path, an explanation, a remediation and tags. Query code lives in [`internal/analyze/queries.go`](../internal/analyze/queries.go); shared path logic is in [`internal/analyze/analyze.go`](../internal/analyze/analyze.go) and usage/grant attribution is in [`internal/grants/grants.go`](../internal/grants/grants.go).
 
 ```sh
 aig queries
@@ -23,7 +23,8 @@ aig explain snapshot.json <finding-id>
 | AIG-008 | medium | Dormant administrative role | 2 |
 | AIG-009 | medium | Sensitive credential is never used | 1 |
 | AIG-010 | high | Credential can reach an administrative role | 1 |
-| **Total** | | | **22** |
+| AIG-011 | medium / high | Granted permission is never used | 20 (12 high wildcard/admin, 8 medium) |
+| **Total** | | | **42** |
 
 Demo snapshot: 44 nodes, 56 edges, 7 usage events, built from [`examples/demo/`](../examples/demo/). `aig doctor` fails if any built-in query has zero findings on the demo.
 
@@ -128,13 +129,30 @@ Demo snapshot: 44 nodes, 56 edges, 7 usage events, built from [`examples/demo/`]
 - **False-positive note:** a credential that is intentionally a break-glass admin key should be vaulted and monitored; possession still equals admin.
 - **Remediation:** replace with a scoped role, rotate, monitor for privilege escalation.
 
+## AIG-011 — Granted permission is never used
+
+- **When it runs:** only when the snapshot contains at least one usage event. Without usage events there is no evidence and the query returns no findings.
+- **Start / edges:** every grant edge with actions — `Credential -[grants]-> Resource` and `Policy -[allows]-> Resource` — sorted deterministically. The finding path is the source node and the target resource with the grant edge.
+- **Owning principals (usage attribution):**
+  - Credential grant: usage events whose `principal` is the credential ID.
+  - Policy grant: the role(s) with `has_policy -> policy`, credentials that `maps_to` those roles (one-hop attribution), and the policy ID itself.
+  - Role grant: the role and credentials that `maps_to` it.
+- **Condition:** a granted action is *unused* when no usage event for an owning principal has `resource == target resource ID` and an action matching the granted action (case-insensitive exact, or covered by a wildcard grant such as `*` or `s3:*`). Usage events with an empty `resource` or no `action` do not exercise a grant.
+- **Wildcard actions:** a wildcard action counts as used when at least one observed usage action on that resource matches it (`*` matches any non-empty action; `s3:*` matches only `s3:` actions); with no matching observation the wildcard action is reported unused. Scoping an exercised wildcard grant is handled by `aig least-privilege`, not by this query.
+- **Severity:** `medium` for unused explicit actions; `high` when the grant edge is administrative/wildcard (`admin == true` or a wildcard action). Findings carry `unused: true`, `unused_actions: [...]` and tags `usage`, `least-privilege`, `unused-grant` (plus `wildcard`/`credential` when applicable).
+- **Demo (20 findings):**
+  - Partial usage (8 medium): `github-app-release` (`pull_requests:write` unused), `support-mcp-token` (`rds:StartExportTask` unused), `dev-readonly` policy (`s3:ListBucket` unused; the credential's `s3:GetObject` maps to the role), `prod-deploy-policy` on `prod-artifacts-bucket` (`s3:GetObject`, `ecs:DescribeServices`, `ecs:UpdateService` unused; `s3:PutObject` observed), `prod-deploy-policy` on `prod-deploy-target` (all 4 unused), `mcp-docs-token` (both actions unused), `cross-account-ops-read` (both actions unused), K8s `config-reader` (`get`, `list` unused).
+  - Wildcard/admin (12 high): `partner-admin` wildcard unused on 5 AWS resources (on `prod-config-secret`, `s3:GetObject` is observed so the wildcard is not reported as unused), `prod-emergency-admin` wildcard unused on all 6 AWS resources, K8s `agent-namespace-admin` wildcard unused on `configmaps/*`.
+- **False-positive note:** usage exports may be incomplete or keyed at a different granularity (for example by agent or assumed-role session ARN that does not resolve to the policy's role). Confirm coverage over at least 30 days before removing grants. Actions observed on a different resource do not exercise the grant.
+- **Remediation:** remove unused actions from the credential grant or role policy, scope wildcard/admin grants to observed actions and resources, then re-run analysis after a full usage window. `aig least-privilege` produces reviewable proposals for the same grant edges.
+
 ## Path deduplication and limits
 
 - For each `rule_id|start|target`, only the shortest path is reported; this prevents the same risk from being counted once per alternate route.
-- If an admin wildcard policy reaches five production resources, `AIG-006` reports five findings (one per target resource), not one. This is intentional: each resource is a separate blast-radius target.
+- If an admin wildcard policy reaches five production resources, `AIG-006` reports five findings (one per target resource), not one. This is intentional: each resource is a separate blast-radius target. `AIG-011` likewise reports one finding per grant edge (source → resource) listing all unused actions for that edge.
 - Maximum path depth is 8 for most queries, 4 for `AIG-010`, 6 for `AIG-007`.
 - DFS is cycle-free (visited set) and bounded at 50–150 paths per start.
-- There is no transitive usage attribution in `v0.1.0` (see [input-formats.md](input-formats.md#usage)).
+- Usage attribution is direct for `AIG-008`/`AIG-009`; `AIG-011` and least-privilege proposals add one-hop credential→role attribution via `maps_to` (see [input-formats.md](input-formats.md#usage)). Multi-hop/transitive attribution is not modeled yet.
 
 ## Adding a query
 

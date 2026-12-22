@@ -77,7 +77,7 @@ func TestBuildAnalyzeExplainDoctor(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("invalid analyze JSON: %v", err)
 	}
-	if rep.Schema != "agent-identity-graph.report/v1" || rep.Nodes != 44 || rep.Edges != 56 || rep.Queries != 10 || len(rep.Findings) != 22 {
+	if rep.Schema != "agent-identity-graph.report/v1" || rep.Nodes != 44 || rep.Edges != 56 || rep.Queries != 11 || len(rep.Findings) != 42 {
 		t.Fatalf("unexpected analyze report: schema=%s nodes=%d edges=%d queries=%d findings=%d", rep.Schema, rep.Nodes, rep.Edges, rep.Queries, len(rep.Findings))
 	}
 	findingID := rep.Findings[0].ID
@@ -141,18 +141,18 @@ func TestBuildAnalyzeExplainDoctor(t *testing.T) {
 
 	// Queries.
 	code, out, _ = runCLI(t, "queries")
-	if code != 0 || !strings.Contains(out, "AIG-010") || !strings.Contains(out, "10 built-in path queries") {
+	if code != 0 || !strings.Contains(out, "AIG-010") || !strings.Contains(out, "AIG-011") || !strings.Contains(out, "11 built-in path queries") {
 		t.Errorf("queries output:\n%s", out)
 	}
 	code, out, _ = runCLI(t, "queries", "--json")
 	var qs []map[string]any
-	if code != 0 || json.Unmarshal([]byte(out), &qs) != nil || len(qs) != 10 {
+	if code != 0 || json.Unmarshal([]byte(out), &qs) != nil || len(qs) != 11 {
 		t.Errorf("queries --json bad: code=%d", code)
 	}
 
 	// Doctor, inspect, hash.
 	code, out, errOut = runCLI(t, "doctor", "--snapshot", snap1)
-	if code != 0 || !strings.Contains(out, "query coverage on demo: 10/10") || !strings.Contains(out, "status:     OK") {
+	if code != 0 || !strings.Contains(out, "query coverage on demo: 11/11") || !strings.Contains(out, "status:     OK") {
 		t.Errorf("doctor code=%d stderr=%s\n%s", code, errOut, out)
 	}
 	code, out, _ = runCLI(t, "snapshot", "inspect", snap1, "--json")
@@ -401,6 +401,231 @@ func TestExport(t *testing.T) {
 	}
 }
 
+func TestDiffCLI(t *testing.T) {
+	dir := t.TempDir()
+	oldSnap := filepath.Join(dir, "old.json")
+	code, _, errOut := runCLI(t,
+		"build",
+		"--github", demo("github.json"),
+		"--aws", demo("aws.json"),
+		"--k8s", demo("k8s.json"),
+		"--agent-preflight", demo("agent-preflight-report.json"),
+		"--generated-at", "2026-12-17T00:00:00Z",
+		"-o", oldSnap,
+	)
+	if code != 0 {
+		t.Fatalf("build without usage failed: code=%d stderr=%s", code, errOut)
+	}
+	newSnap := demo("snapshot.json")
+
+	// Legacy snapshot (no usage) -> demo snapshot: usage and findings appear.
+	code, out, errOut := runCLI(t, "diff", oldSnap, newSnap, "--out", "json")
+	if code != 0 {
+		t.Fatalf("diff json code=%d stderr=%s", code, errOut)
+	}
+	var rep struct {
+		Schema   string `json:"schema"`
+		HasDrift bool   `json:"has_drift"`
+		Summary  struct {
+			UsageAdded      int `json:"usage_added"`
+			FindingsAdded   int `json:"findings_added"`
+			NodesAdded      int `json:"nodes_added"`
+			FindingsRemoved int `json:"findings_removed"`
+		} `json:"summary"`
+		Risk struct {
+			Direction string `json:"direction"`
+			Score     struct {
+				Old, New, Delta int
+			} `json:"score"`
+		} `json:"risk"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("invalid diff JSON: %v\n%s", err, out)
+	}
+	if rep.Schema != "agent-identity-graph.drift/v1" || !rep.HasDrift || rep.Summary.UsageAdded != 7 || rep.Summary.FindingsAdded != 20 || rep.Summary.FindingsRemoved != 5 || rep.Summary.NodesAdded != 0 {
+		t.Errorf("unexpected diff summary: %+v", rep)
+	}
+	if rep.Risk.Direction != "increased" || rep.Risk.Score.Delta <= 0 {
+		t.Errorf("expected increased risk, got %+v", rep.Risk)
+	}
+	code2, out2, _ := runCLI(t, "diff", oldSnap, newSnap, "--out", "json")
+	if code2 != 0 || out2 != out {
+		t.Errorf("diff JSON is not deterministic")
+	}
+	// Text output and gates.
+	code, out, errOut = runCLI(t, "diff", oldSnap, newSnap)
+	if code != 0 || !strings.Contains(out, "Drift: yes") || !strings.Contains(out, "Added usage events (7):") || !strings.Contains(out, "Risk findings added (20):") || !strings.Contains(out, "Risk findings removed (5):") {
+		t.Errorf("diff text code=%d stderr=%s\n%s", code, errOut, out)
+	}
+	if code, _, _ = runCLI(t, "diff", oldSnap, newSnap, "--fail-on-drift"); code != exitFindings {
+		t.Errorf("--fail-on-drift exit = %d, want %d", code, exitFindings)
+	}
+	if code, _, _ = runCLI(t, "diff", oldSnap, newSnap, "--fail-on-risk"); code != exitFindings {
+		t.Errorf("--fail-on-risk exit = %d, want %d", code, exitFindings)
+	}
+	// Reverse direction: risk decreased, so only --fail-on-drift trips.
+	code, out, errOut = runCLI(t, "diff", newSnap, oldSnap, "--out", "json", "--fail-on-risk")
+	if code != 0 {
+		t.Errorf("reverse --fail-on-risk exit = %d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, `"direction": "decreased"`) {
+		t.Errorf("reverse diff should report decreased risk:\n%s", out)
+	}
+	if code, _, _ = runCLI(t, "diff", newSnap, oldSnap, "--fail-on-drift"); code != exitFindings {
+		t.Errorf("reverse --fail-on-drift exit = %d, want %d", code, exitFindings)
+	}
+	// Identical snapshots: no drift, no failure.
+	code, out, errOut = runCLI(t, "diff", newSnap, newSnap, "--out", "json", "--fail-on-drift", "--fail-on-risk")
+	if code != 0 || !strings.Contains(out, `"has_drift": false`) || !strings.Contains(out, `"direction": "unchanged"`) {
+		t.Errorf("self diff code=%d stderr=%s\n%s", code, errOut, out)
+	}
+	outFile := filepath.Join(dir, "drift.json")
+	code, _, errOut = runCLI(t, "diff", oldSnap, newSnap, "--out", "json", "-o", outFile)
+	if code != 0 {
+		t.Fatalf("diff file output code=%d stderr=%s", code, errOut)
+	}
+	if data, err := os.ReadFile(outFile); err != nil || !strings.Contains(string(data), `"agent-identity-graph.drift/v1"`) {
+		t.Errorf("diff file not written: %v", err)
+	}
+	// Usage errors.
+	if code, _, _ := runCLI(t, "diff", newSnap, "--out", "json"); code != exitError {
+		t.Errorf("diff with one positional exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "diff", newSnap, newSnap, "--out", "yaml"); code != exitError {
+		t.Errorf("diff invalid --out exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "diff", filepath.Join(dir, "missing.json"), newSnap); code != exitError {
+		t.Errorf("diff missing snapshot exit = %d", code)
+	}
+}
+
+func TestLeastPrivilegeCLI(t *testing.T) {
+	snap := demo("snapshot.json")
+	code, out, errOut := runCLI(t, "least-privilege", snap, "--out", "json")
+	if code != 0 {
+		t.Fatalf("least-privilege json code=%d stderr=%s", code, errOut)
+	}
+	var plan struct {
+		Schema  string `json:"schema"`
+		Tool    string `json:"tool"`
+		Summary struct {
+			Total      int            `json:"total"`
+			ByType     map[string]int `json:"by_type"`
+			BySeverity map[string]int `json:"by_severity"`
+		} `json:"summary"`
+		Proposals []struct {
+			ID              string   `json:"id"`
+			Type            string   `json:"type"`
+			Severity        string   `json:"severity"`
+			Rationale       string   `json:"rationale"`
+			Source          string   `json:"source"`
+			Target          string   `json:"target"`
+			KeepActions     []string `json:"keep_actions"`
+			RemoveActions   []string `json:"remove_actions"`
+			ObservedActions []string `json:"observed_actions"`
+		} `json:"proposals"`
+	}
+	if err := json.Unmarshal([]byte(out), &plan); err != nil {
+		t.Fatalf("invalid least-privilege JSON: %v", err)
+	}
+	if plan.Schema != "agent-identity-graph.least-privilege/v1" || plan.Tool != "aig" || plan.Summary.Total != 21 || len(plan.Proposals) != 21 {
+		t.Fatalf("unexpected plan: schema=%s total=%d proposals=%d", plan.Schema, plan.Summary.Total, len(plan.Proposals))
+	}
+	if plan.Summary.ByType["scope_admin_policy"] != 1 || plan.Summary.ByType["remove_unused_actions"] != 4 || plan.Summary.ByType["remove_unused_grant"] != 16 {
+		t.Errorf("by_type = %v", plan.Summary.ByType)
+	}
+	foundScope := false
+	for _, p := range plan.Proposals {
+		if p.Type == "scope_admin_policy" && p.Source == "policy:aws:partner-admin:partner-admin" && p.Target == "resource:aws:prod-config-secret" {
+			foundScope = true
+			if strings.Join(p.KeepActions, ",") != "s3:GetObject" || strings.Join(p.RemoveActions, ",") != "*" || p.Rationale == "" || p.Severity != "high" {
+				t.Errorf("scope proposal = %+v", p)
+			}
+		}
+	}
+	if !foundScope {
+		t.Error("scope_admin_policy proposal for partner-admin not found")
+	}
+	code2, out2, _ := runCLI(t, "least-privilege", snap, "--out", "json")
+	if code2 != 0 || out2 != out {
+		t.Error("least-privilege JSON is not deterministic")
+	}
+
+	// Default output is Terraform HCL.
+	code, tf, errOut := runCLI(t, "least-privilege", snap)
+	if code != 0 {
+		t.Fatalf("least-privilege terraform code=%d stderr=%s", code, errOut)
+	}
+	for _, want := range []string{
+		"# schema: agent-identity-graph.least-privilege/v1",
+		`resource "aws_iam_policy" "partner_admin"`,
+		`Action   = ["s3:GetObject"]`,
+		`resource "aws_iam_policy" "prod_deploy_policy"`,
+		"# [HIGH]", "rationale:",
+	} {
+		if !strings.Contains(tf, want) {
+			t.Errorf("terraform output missing %q", want)
+		}
+	}
+	code, tf2, _ := runCLI(t, "least-privilege", snap, "--out", "terraform")
+	if code != 0 || tf2 != tf {
+		t.Error("terraform output is not deterministic")
+	}
+	outFile := filepath.Join(t.TempDir(), "proposals.tf")
+	code, _, errOut = runCLI(t, "least-privilege", snap, "--out", "terraform", "-o", outFile)
+	if code != 0 || !strings.Contains(errOut, "21 least-privilege proposal(s)") {
+		t.Errorf("file output code=%d stderr=%s", code, errOut)
+	}
+	if data, err := os.ReadFile(outFile); err != nil || string(data) != tf {
+		t.Errorf("terraform file differs from stdout: %v", err)
+	}
+
+	// Signature verification hook.
+	dir := t.TempDir()
+	priv := filepath.Join(dir, "priv.pem")
+	pub := filepath.Join(dir, "pub.pem")
+	if code, _, errOut := runCLI(t, "snapshot", "keygen", "--private", priv, "--public", pub); code != 0 {
+		t.Fatalf("keygen failed: %s", errOut)
+	}
+	snapCopy := filepath.Join(dir, "snapshot.json")
+	data, err := os.ReadFile(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(snapCopy, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runCLI(t, "snapshot", "sign", snapCopy, "--key", priv, "--signed-at", "2026-12-17T01:02:03Z"); code != 0 {
+		t.Fatalf("sign failed: %s", errOut)
+	}
+	if code, _, errOut := runCLI(t, "least-privilege", snapCopy, "--public-key", pub, "--out", "json"); code != 0 {
+		t.Errorf("verified least-privilege code=%d stderr=%s", code, errOut)
+	}
+	if err := os.WriteFile(snapCopy, append(data, ' '), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := runCLI(t, "least-privilege", snapCopy, "--public-key", pub, "--out", "json"); code != exitError {
+		t.Errorf("tampered verified least-privilege exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "least-privilege", snapCopy, "--sig", snapCopy+".sig"); code != exitError {
+		t.Errorf("--sig without --public-key exit = %d", code)
+	}
+
+	// Usage errors.
+	if code, _, _ := runCLI(t, "least-privilege"); code != exitError {
+		t.Errorf("least-privilege without snapshot exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "least-privilege", snap, "extra", "--out", "json"); code != exitError {
+		t.Errorf("least-privilege extra positional exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "least-privilege", snap, "--out", "yaml"); code != exitError {
+		t.Errorf("least-privilege invalid --out exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "least-privilege", filepath.Join(dir, "missing.json")); code != exitError {
+		t.Errorf("least-privilege missing snapshot exit = %d", code)
+	}
+}
+
 func TestUsageErrors(t *testing.T) {
 	if code, _, _ := runCLI(t, "nope"); code != exitError {
 		t.Errorf("unknown command exit = %d", code)
@@ -414,10 +639,10 @@ func TestUsageErrors(t *testing.T) {
 	if code, _, _ := runCLI(t, "analyze", "missing.json"); code != exitError {
 		t.Errorf("missing snapshot exit = %d", code)
 	}
-	if code, out, _ := runCLI(t, "version"); code != 0 || !strings.Contains(out, "aig 0.5.0") {
+	if code, out, _ := runCLI(t, "version"); code != 0 || !strings.Contains(out, "aig 0.6.0") {
 		t.Errorf("version output: %q", out)
 	}
-	if code, out, _ := runCLI(t, "help"); code != 0 || !strings.Contains(out, "aig build") {
+	if code, out, _ := runCLI(t, "help"); code != 0 || !strings.Contains(out, "aig build") || !strings.Contains(out, "diff") || !strings.Contains(out, "least-privilege") {
 		t.Errorf("help output missing usage")
 	}
 }

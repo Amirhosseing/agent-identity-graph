@@ -6,10 +6,24 @@ All notable changes to Agent Identity Graph are documented here. The format foll
 
 ### Planned
 
-- Live read-only collectors for AWS IAM, GitHub org and Entra/Okta; CloudTrail JSONL import.
+- Opt-in read-only live collectors for AWS IAM and GitHub org (GET-only, bounded, token from environment); Entra/Okta and CloudTrail JSONL import.
+- Transitive multi-hop usage attribution and time-window filtering for unused-grant and least-privilege analysis.
 - Optional PostgreSQL snapshot store and live Neo4j synchronization.
-- Action/resource-level least-privilege diffs and transitive usage attribution.
 - GCP IAM, Entra ID/Okta and Vault policy importers.
+
+## [0.6.0] - 2026-12-22
+
+### Added
+
+- Snapshot drift command `aig diff <old.json> <new.json>`: deterministic text and JSON (`agent-identity-graph.drift/v1`) reports comparing added/removed/changed nodes (including `attributes.*`), added/removed/changed edges, added/removed usage events (multiset) and the analysis risk delta (added/removed findings, severity changes, per-severity counts and weighted risk score `critical=10, high=5, medium=2, low=1` with `increased|decreased|unchanged` direction). Provenance-only fields (`generated_at`, `sources`, node/edge `source`) are excluded from node/edge change detection. `--out text|json`, `--output/-o`, `--fail-on-drift` (exit 2 on node/edge/usage/finding drift) and `--fail-on-risk` (exit 2 when weighted risk increased).
+- Built-in query `AIG-011` — "Granted permission is never used": when usage events exist, flags `Credential -[grants]-> Resource` and `Policy -[allows]-> Resource` actions never exercised by the grant's owning principals on that target resource. Policy owners include attached roles and credentials that `maps_to` those roles (one-hop attribution). Severity medium for explicit actions, high for administrative/wildcard grants; findings carry `unused: true`, `unused_actions`, and deterministic path/explanation/remediation.
+- Least-privilege proposals command `aig least-privilege <snapshot> [--out terraform|json]` (`--output/-o`, optional `--public-key`/`--sig` verification): deterministic proposal IDs (`LP-<8 hex>`), severity and rationale for `scope_admin_policy` (replace exercised wildcard/admin grants with actions observed in usage on that resource), `remove_unused_actions` (prune unused actions, keep observed ones) and `remove_unused_grant` (remove unused grants/actions). JSON schema `agent-identity-graph.least-privilege/v1`; Terraform HCL output contains commented proposal details, escaped replacement `aws_iam_policy` resources rebuilt from all remaining policy grants with unique `Sid`s, and manual-review comment blocks for credential grants and non-AWS RBAC. No cloud calls, no `terraform` execution, no proposals when usage events are absent.
+- Shared `internal/grants` usage-attribution helpers and new `internal/drift`, `internal/leastpriv` packages with unit and CLI tests; demo coverage updated to 11/11 queries and 42 findings (13 critical, 18 high, 11 medium) including 20 `AIG-011` findings and 21 demo least-privilege proposals.
+
+### Changed
+
+- README, query/format/graph-model/threat-model docs and roadmap updated for v0.6.0; demo snapshot inputs are unchanged (44 nodes, 56 edges, 7 usage events).
+- CI demo job adds drift and least-privilege smoke checks; GitHub Actions in CI/release workflows are pinned to commit SHAs.
 
 ## [0.5.0] - 2026-12-17
 
@@ -71,7 +85,8 @@ Initial alpha release.
 - No persistent server, live Neo4j/PostgreSQL store or multi-user web UI in this release; Neo4j import is via an exported Cypher script.
 - Usage attribution is direct (principal-only), not transitive.
 
-[Unreleased]: https://github.com/Amirhosseing/agent-identity-graph/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Amirhosseing/agent-identity-graph/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.6.0
 [0.5.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.3.0

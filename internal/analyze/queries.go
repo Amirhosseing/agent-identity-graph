@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Amirhosseing/agent-identity-graph/internal/grants"
 	"github.com/Amirhosseing/agent-identity-graph/internal/model"
 )
 
@@ -98,6 +99,14 @@ var queryList = []Query{
 		Remediation: "Replace the credential with a scoped role, rotate it, and monitor its use for privilege escalation.",
 		Tags:        []string{"credential", "admin", "blast-radius"},
 	},
+	{
+		ID:          "AIG-011",
+		Title:       "Granted permission is never used",
+		Description: "When usage events exist, a credential grant or role policy grants actions on a resource that no usage event exercises. Actions are matched per principal, resource and action name; credentials that map_to a policy's role count as usage for that role.",
+		Severity:    "medium",
+		Remediation: "Remove the unused actions from the credential grant or role policy, or scope wildcard/admin grants to the actions and resources observed in usage; then re-run analysis after a full usage window.",
+		Tags:        []string{"usage", "least-privilege", "unused-grant"},
+	},
 }
 
 // Queries returns metadata for every built-in query.
@@ -138,17 +147,20 @@ func runQuery(g *model.Graph, q Query) []Finding {
 		return queryUnusedCredential(g, q)
 	case "AIG-010":
 		return queryCredentialAdmin(g, q)
+	case "AIG-011":
+		return queryUnusedGrant(g, q)
 	default:
 		return nil
 	}
 }
 
 type findingOpts struct {
-	severity    string
-	summary     string
-	explanation string
-	tags        []string
-	unused      bool
+	severity      string
+	summary       string
+	explanation   string
+	tags          []string
+	unused        bool
+	unusedActions []string
 }
 
 func makeFinding(g *model.Graph, q Query, steps []PathStep, opt findingOpts) Finding {
@@ -162,6 +174,7 @@ func makeFinding(g *model.Graph, q Query, steps []PathStep, opt findingOpts) Fin
 	}
 	f := newFinding(q.ID, sev, opt.summary, opt.explanation, rem, append(append([]string{}, q.Tags...), opt.tags...), steps, opt.unused)
 	f.Title = q.Title
+	f.UnusedActions = append([]string(nil), opt.unusedActions...)
 	return f
 }
 
@@ -322,8 +335,7 @@ func queryCrossAccount(g *model.Graph, q Query) []Finding {
 		if startAcct == "" {
 			continue
 		}
-		var goal goalFunc
-		goal = func(steps []PathStep) bool {
+		goal := func(steps []PathStep) bool {
 			if len(steps) < 2 {
 				return false
 			}
@@ -381,6 +393,73 @@ func queryUnusedCredential(g *model.Graph, q Query) []Finding {
 		}))
 	}
 	return out
+}
+
+func queryUnusedGrant(g *model.Graph, q Query) []Finding {
+	// Without usage events there is no evidence about which grants are exercised.
+	if len(g.Usage) == 0 {
+		return nil
+	}
+	var out []Finding
+	for _, e := range grants.GrantEdges(g) {
+		src := g.Node(e.From)
+		tgt := g.Node(e.To)
+		if src == nil || tgt == nil {
+			continue
+		}
+		principals := grants.Principals(g, e.From)
+		_, unused := grants.Evaluate(g, e, principals)
+		if len(unused) == 0 {
+			continue
+		}
+		sev := q.Severity
+		var extraTags []string
+		if grants.IsWildcardOrAdmin(e) {
+			sev = "high"
+			extraTags = append(extraTags, "wildcard")
+		}
+		if src.Type == model.TypeCredential {
+			extraTags = append(extraTags, "credential")
+		}
+		steps := []PathStep{nodeStep(src, nil), nodeStep(tgt, &e)}
+		owner := grantOwnerLabel(g, src)
+		summary := fmt.Sprintf("%s has %d unused granted action%s on resource %q: %s", owner, len(unused), pluralS(len(unused)), tgt.Name, strings.Join(unused, ", "))
+		explanation := fmt.Sprintf("No usage event for the principal(s) owning this grant exercised %s against resource %q (%s) in the exported usage window. Granted actions are matched per principal, resource and action name; credentials that map_to the policy's role are attributed to that role. Dormant grants widen blast radius without observed value and should be removed unless covered by a documented break-glass process.", strings.Join(unused, ", "), tgt.Name, tgt.ID)
+		f := makeFinding(g, q, steps, findingOpts{
+			severity:      sev,
+			unused:        true,
+			unusedActions: unused,
+			summary:       summary,
+			explanation:   explanation,
+			tags:          extraTags,
+		})
+		out = append(out, f)
+	}
+	return out
+}
+
+func grantOwnerLabel(g *model.Graph, src *model.Node) string {
+	if src == nil {
+		return "Grant"
+	}
+	switch src.Type {
+	case model.TypePolicy:
+		if roleID := grants.PolicyRole(g, src.ID); roleID != "" {
+			if role := g.Node(roleID); role != nil {
+				return fmt.Sprintf("Role %q policy %q", role.Name, src.Name)
+			}
+		}
+		return fmt.Sprintf("Policy %q", src.Name)
+	default:
+		return fmt.Sprintf("%s %q", src.Type, src.Name)
+	}
+}
+
+func pluralS(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
 }
 
 func queryCredentialAdmin(g *model.Graph, q Query) []Finding {

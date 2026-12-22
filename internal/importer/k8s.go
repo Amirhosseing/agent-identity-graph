@@ -164,7 +164,7 @@ func ImportK8s(g *model.Graph, data []byte, source string) error {
 		return fmt.Errorf("parse Kubernetes export: %w", err)
 	}
 	if strings.TrimSpace(ex.Cluster) == "" {
-		return fmt.Errorf("Kubernetes export missing cluster")
+		return fmt.Errorf("kubernetes export missing cluster")
 	}
 	addSource(g, source)
 	clusterSlug := Slug(ex.Cluster)

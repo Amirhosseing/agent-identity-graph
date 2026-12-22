@@ -17,12 +17,13 @@ Agent Identity Graph analyzes identity and privilege data. The data is sensitive
                           ┌───────────────────────────┼──────────────────────────┐
                           ▼                           ▼                          ▼
                  Ed25519 sign / verify       aig analyze (offline)      reports: HTML/JSON/
-                 (raw file bytes)           10 path queries            SARIF/Markdown/text
+                 (raw file bytes)           11 path queries            SARIF/Markdown/text
+                                             diff · least-privilege
 ```
 
-1. **Input files are untrusted data.** They may contain hostile strings, huge ARNs, malformed JSON, Unicode tricks, fabricated trust policies or misleading names. Decoders treat them as data; nothing in an export is executed.
+1. **Input files are untrusted data.** They may contain hostile strings, huge ARNs, malformed JSON, Unicode tricks, fabricated trust policies or misleading names. Decoders treat them as data; nothing in an export is executed. Least-privilege Terraform output escapes untrusted names/ARNs for HCL strings and comments; always review generated HCL before applying it.
 2. **The local machine and Go toolchain are trusted.** A compromised host or malicious build could change behavior. The module has **no third-party runtime dependencies** (standard library only), which keeps supply-chain surface small.
-3. **No cloud/API/network access.** `aig` performs no HTTP calls, no AWS/Kubernetes/GitHub API calls and has no telemetry, accounts or update checks. All data comes from exports the operator supplies.
+3. **No cloud/API/network access in build/analyze/diff/least-privilege.** These commands perform no HTTP calls, have no telemetry, accounts or update checks and read only operator-supplied files. The only network-capable command is the opt-in `aig collect k8s` collector, which sends GET-only requests to the Kubernetes API URL the operator supplies (bearer token from flag/file/env) and never writes to the cluster.
 4. **Exports are not secrets vaults.** Inputs can contain ARNs, bucket/DB names, owner names, URLs and usage logs. Snapshots and reports are **confidential**; treat them as you would an IAM inventory.
 5. **Ed25519 signing keys are trusted.** If a private key is stolen, an attacker can sign a malicious snapshot. Keep private keys offline or in a secret manager; distribute only the public key. Verification uses the raw file bytes, so any whitespace change invalidates the hash.
 6. **Findings are leads, not proof.** Heuristic path queries cannot determine whether a role is actually assumable, whether a policy condition is satisfiable, or whether a human approves actions. Verify before changing production IAM.
@@ -39,7 +40,8 @@ Agent Identity Graph analyzes identity and privilege data. The data is sensitive
 
 | Threat | Mitigation |
 |---|---|
-| Malicious JSON / huge inputs causing panic or resource exhaustion | Strict decoders; bounded path DFS (max depth 4–8, 50–150 paths per start, cycle-free); finite node/edge sizes in docs; no regex or eval over inputs. Avoid feeding multi-GB exports without pre-filtering. |
+| Malicious JSON / huge inputs causing panic or resource exhaustion | Strict decoders; bounded path DFS (max depth 4–8, 50–150 paths per start, cycle-free); diff and least-privilege are single linear passes over nodes/edges/usage with no exponential search; no regex or eval over inputs. Avoid feeding multi-GB exports without pre-filtering. |
+| Generated HCL injection from hostile names/ARNs | Terraform output escapes quotes, backslashes, newlines and HCL interpolation sequences (`${`, `%{`) in strings and flattens control characters in comments; output is proposals only and must be reviewed before `terraform apply`. |
 | Snapshot tampering between build and analysis | Ed25519 detached signatures over raw file SHA-256; `analyze --public-key` verifies before parsing; `snapshot verify` independent check. |
 | Wrong key or key-substitution | Signature includes `key_id`; verify checks key ID matches public key and fails on mismatch. |
 | Path traversal / file overwrite | Only paths explicitly given to `-o`/`--output`, `.sig` files or key paths are written; parent directories are created for those paths. There is no archive extraction or temp-file symlink handling. |
@@ -51,8 +53,8 @@ Agent Identity Graph analyzes identity and privilege data. The data is sensitive
 
 ## Security properties
 
-- **Offline and read-only with respect to inputs.** `aig build`, `analyze`, `queries`, `explain`, `verify`, `hash`, `inspect` and `doctor` read files only; they write only requested outputs.
-- **No execution.** No shell, cloud SDK, Kubernetes client, browser or external binary is invoked by the tool.
+- **Offline and read-only with respect to inputs.** `aig build`, `analyze`, `diff`, `least-privilege`, `queries`, `explain`, `verify`, `hash`, `inspect` and `doctor` read files only; they write only requested outputs.
+- **No execution.** No shell, cloud SDK, Kubernetes client, browser or external binary is invoked by the tool (including `terraform`; HCL proposals are text only). `aig collect k8s` is the documented opt-in exception that uses HTTP GET requests to the Kubernetes API.
 - **Deterministic snapshots.** Fixed `--generated-at` gives byte-identical snapshots; signing and verifying can be reproduced.
 - **Strict snapshot validation.** Unknown fields, duplicate nodes/edges, missing edge endpoints, unsupported schema and empty usage principals fail loading.
 - **Deterministic finding IDs.** Hash of rule ID + path node IDs; stable across runs and report formats.

@@ -24,12 +24,13 @@ func TestDemoQueriesCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(findings) != 22 {
-		t.Fatalf("findings = %d, want 22", len(findings))
+	if len(findings) != 42 {
+		t.Fatalf("findings = %d, want 42", len(findings))
 	}
 	wantCounts := map[string]int{
 		"AIG-001": 2, "AIG-002": 5, "AIG-003": 2, "AIG-004": 2, "AIG-005": 1,
 		"AIG-006": 5, "AIG-007": 1, "AIG-008": 2, "AIG-009": 1, "AIG-010": 1,
+		"AIG-011": 20,
 	}
 	gotCounts := map[string]int{}
 	for _, f := range findings {
@@ -37,10 +38,13 @@ func TestDemoQueriesCoverage(t *testing.T) {
 		if f.ID == "" || f.Title == "" || f.Summary == "" || f.Explanation == "" || f.Remediation == "" || len(f.Steps) == 0 {
 			t.Errorf("incomplete finding: %+v", f)
 		}
-		if f.RuleID == "AIG-008" || f.RuleID == "AIG-009" {
+		if f.RuleID == "AIG-008" || f.RuleID == "AIG-009" || f.RuleID == "AIG-011" {
 			if !f.Unused {
 				t.Errorf("%s finding %s should be marked unused", f.RuleID, f.ID)
 			}
+		}
+		if f.RuleID == "AIG-011" && len(f.UnusedActions) == 0 {
+			t.Errorf("AIG-011 finding %s should list unused_actions", f.ID)
 		}
 	}
 	for id, want := range wantCounts {
@@ -123,6 +127,57 @@ func TestSpecificQuerySemantics(t *testing.T) {
 	}
 	if e := findStep(cross[0], "role:aws:partner-admin"); e == nil || e.EdgeType != "can_assume" {
 		t.Errorf("cross-account finding missing can_assume step")
+	}
+}
+
+func TestUnusedGrantSemantics(t *testing.T) {
+	g := demoGraph(t)
+	findings, err := Run(g, "AIG-011")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 20 {
+		t.Fatalf("AIG-011 = %d findings, want 20", len(findings))
+	}
+	byKey := map[string]Finding{}
+	severity := map[string]int{}
+	for _, f := range findings {
+		byKey[f.Start+"->"+f.Target] = f
+		severity[f.Severity]++
+	}
+	if severity["high"] != 12 || severity["medium"] != 8 {
+		t.Errorf("AIG-011 severities = %v, want 12 high / 8 medium", severity)
+	}
+	// Partial usage: only the unexercised action is listed.
+	gh := byKey["credential:github-app-release->resource:github:acme/agent-platform"]
+	if len(gh.UnusedActions) != 1 || gh.UnusedActions[0] != "pull_requests:write" || gh.Severity != "medium" {
+		t.Errorf("github-app-release unused grant = %+v", gh.UnusedActions)
+	}
+	sup := byKey["credential:support-mcp-token->resource:aws:prod-customer-db"]
+	if len(sup.UnusedActions) != 1 || sup.UnusedActions[0] != "rds:StartExportTask" {
+		t.Errorf("support-mcp-token unused actions = %+v", sup.UnusedActions)
+	}
+	// Credential usage mapping to a role counts for that role's policy.
+	dev := byKey["policy:aws:dev-readonly:dev-readonly->resource:aws:dev-artifacts-bucket"]
+	if len(dev.UnusedActions) != 1 || dev.UnusedActions[0] != "s3:ListBucket" {
+		t.Errorf("dev-readonly unused actions = %+v (want only s3:ListBucket)", dev.UnusedActions)
+	}
+	// A wildcard grant exercised on one resource is not unused for that resource.
+	if _, ok := byKey["policy:aws:partner-admin:partner-admin->resource:aws:prod-config-secret"]; ok {
+		t.Error("partner-admin wildcard on prod-config-secret is exercised and must not be unused")
+	}
+	// Unexercised wildcard grants are high severity and list "*".
+	pEmer := byKey["policy:aws:prod-emergency-admin:emergency-admin->resource:aws:prod-customer-db"]
+	if pEmer.Severity != "high" || len(pEmer.UnusedActions) != 1 || pEmer.UnusedActions[0] != "*" {
+		t.Errorf("prod-emergency-admin unused grant = sev %s actions %v", pEmer.Severity, pEmer.UnusedActions)
+	}
+	// Without usage events the rule stays silent (no evidence).
+	noUsage := model.NewGraph()
+	noUsage.AddNode(model.Node{ID: "credential:x", Type: model.TypeCredential, Name: "x"})
+	noUsage.AddNode(model.Node{ID: "resource:r", Type: model.TypeResource, Name: "r"})
+	noUsage.AddEdge(model.Edge{From: "credential:x", To: "resource:r", Type: "grants", Actions: []string{"s3:GetObject"}})
+	if got, _ := Run(noUsage, "AIG-011"); len(got) != 0 {
+		t.Errorf("AIG-011 without usage = %d findings, want 0", len(got))
 	}
 }
 
