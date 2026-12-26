@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Amirhosseing/agent-identity-graph/blob/main/schemas/agent-identity-graph.v1.schema.json",
+  "title": "Agent Identity Graph snapshot (agent-identity-graph/v1)",
+  "description": "Canonical, deterministic JSON snapshot emitted by `aig build` and loaded by the strict snapshot loader. Unknown properties are rejected on load, so additionalProperties is false for the document and for every node, edge and usage-event object (node `attributes` is importer-defined and open).",
+  "type": "object",
+  "required": ["schema", "nodes", "edges"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "agent-identity-graph/v1",
+      "description": "Snapshot schema identifier."
+    },
+    "generated_at": {
+      "type": "string",
+      "description": "Optional RFC 3339 timestamp recorded at build time (pin with --generated-at for reproducible snapshots)."
+    },
+    "sources": {
+      "type": "array",
+      "description": "Sorted, de-duplicated provenance labels for the imported inputs (for example aws:examples/demo/aws.json).",
+      "items": {"type": "string"}
+    },
+    "nodes": {
+      "type": "array",
+      "description": "Graph nodes sorted by id.",
+      "items": {"$ref": "#/$defs/node"}
+    },
+    "edges": {
+      "type": "array",
+      "description": "Typed, directed edges sorted by (from, type, to).",
+      "items": {"$ref": "#/$defs/edge"}
+    },
+    "usage": {
+      "type": "array",
+      "description": "Observed usage events sorted by (timestamp, principal, action, resource).",
+      "items": {"$ref": "#/$defs/usage_event"}
+    }
+  },
+  "$defs": {
+    "node": {
+      "type": "object",
+      "required": ["id", "type", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Canonical node ID (see docs/input-formats.md)."
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "Agent",
+            "MCPServer",
+            "Tool",
+            "Credential",
+            "Identity",
+            "Role",
+            "Policy",
+            "Resource",
+            "Workflow",
+            "Cluster"
+          ],
+          "description": "Graph node type."
+        },
+        "name": {"type": "string"},
+        "provider": {"type": "string"},
+        "environment": {"type": "string"},
+        "owner": {"type": "string"},
+        "account": {"type": "string"},
+        "internet_exposed": {"type": "boolean"},
+        "sensitivity": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "critical"],
+          "description": "Sensitivity label used by blast-radius and dormant-privilege queries."
+        },
+        "attributes": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Importer-defined attributes (strings, numbers, booleans, arrays or nested objects)."
+        },
+        "source": {"type": "string"}
+      }
+    },
+    "edge": {
+      "type": "object",
+      "required": ["from", "to", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "from": {"type": "string", "minLength": 1, "description": "Source node ID."},
+        "to": {"type": "string", "minLength": 1, "description": "Target node ID."},
+        "type": {
+          "type": "string",
+          "enum": [
+            "uses",
+            "exposes",
+            "has_credential",
+            "maps_to",
+            "grants",
+            "assumes",
+            "uses_identity",
+            "bound_to",
+            "can_assume",
+            "has_policy",
+            "allows"
+          ],
+          "description": "Relationship type."
+        },
+        "actions": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Granted or observed actions covered by the edge."
+        },
+        "conditions": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Trust or policy conditions attached to the edge."
+        },
+        "admin": {"type": "boolean"},
+        "write": {"type": "boolean"},
+        "read": {"type": "boolean"},
+        "wildcard": {"type": "boolean"},
+        "public": {"type": "boolean"},
+        "evidence": {"type": "string"},
+        "source": {"type": "string"}
+      }
+    },
+    "usage_event": {
+      "type": "object",
+      "required": ["principal"],
+      "additionalProperties": false,
+      "properties": {
+        "timestamp": {"type": "string", "description": "Optional RFC 3339 timestamp of the observed event."},
+        "principal": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Node ID (or raw principal reference) that performed the action."
+        },
+        "action": {"type": "string"},
+        "resource": {"type": "string"},
+        "source": {"type": "string"}
+      }
+    }
+  }
+}
