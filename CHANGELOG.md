@@ -4,16 +4,27 @@ All notable changes to Agent Identity Graph are documented here. The format foll
 
 ## [Unreleased]
 
-### Changed
-
-- Release workflow now attests every archive and `checksums.txt` with GitHub build provenance (`actions/attest-build-provenance`, keyless OIDC); verify a downloaded archive with `gh attestation verify <archive> --repo Amirhosseing/agent-identity-graph` (applies to releases tagged after this change).
-
 ### Planned
 
 - Opt-in read-only live collectors for AWS IAM and GitHub org (GET-only, bounded, token from environment); Entra/Okta and CloudTrail JSONL import.
 - Transitive multi-hop usage attribution and time-window filtering for unused-grant and least-privilege analysis.
 - Optional PostgreSQL snapshot store and live Neo4j synchronization.
 - GCP IAM, Entra ID/Okta and Vault policy importers.
+
+## [0.6.1] - 2026-12-26
+
+### Added
+
+- CycloneDX 1.5 SBOM (`<archive>.cdx.json`) for every release archive, generated deterministically by the stdlib-only `scripts/make-sbom.py` (`agentsec-make-sbom` 1.0.0), which hashes every archive member and rewrites `checksums.txt` to cover archives and SBOMs.
+- Keyless Sigstore (cosign) signing of every release archive, SBOM and `checksums.txt` (`*.sigstore.json` bundles), plus pre-publish verification of GitHub build-provenance attestations (`gh attestation verify`) and cosign bundles (`cosign verify-blob`) in the release workflow.
+- Published JSON Schema for the canonical snapshot format (`agent-identity-graph/v1`) at `schemas/agent-identity-graph.v1.schema.json` with `schemas/README.md` (versioning/compatibility policy), plus the stdlib-only validator and tests in `internal/schemacheck` that validate the demo snapshot in `go test ./...`.
+- CodeQL (Go) and OpenSSF Scorecard workflows (`.github/workflows/codeql.yml`, `.github/workflows/scorecard.yml`), SHA-pinned and running on schedule, push and pull request/manual triggers.
+- CI reliability: macOS test runner pinned to `macos-15-intel` (single macOS job, `fail-fast: false`), workflow-level concurrency to cancel superseded runs, and explicit job timeouts (20 minutes for the test matrix, 30 for the demo job).
+
+### Changed
+
+- Release workflow now attests every archive, SBOM and `checksums.txt` with GitHub build provenance (`actions/attest-build-provenance`, keyless OIDC) and signs them with cosign; this is active for `v0.6.1` and later releases. Verify with `gh attestation verify <archive> --repo Amirhosseing/agent-identity-graph` and the `cosign verify-blob` commands in the README "Verifying releases" section.
+- Version bump to `0.6.1` (`internal/version`, `cmd/aig` version test, `scripts/build-release.sh` default, README status/docs); README, SECURITY and CONTRIBUTING updated for release verification, the published schema and the new workflows.
 
 ## [0.6.0] - 2026-12-22
 
@@ -89,7 +100,8 @@ Initial alpha release.
 - No persistent server, live Neo4j/PostgreSQL store or multi-user web UI in this release; Neo4j import is via an exported Cypher script.
 - Usage attribution is direct (principal-only), not transitive.
 
-[Unreleased]: https://github.com/Amirhosseing/agent-identity-graph/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Amirhosseing/agent-identity-graph/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.6.1
 [0.6.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.6.0
 [0.5.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.4.0

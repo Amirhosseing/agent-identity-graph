@@ -5,6 +5,7 @@
 Agent Identity Graph maps AI agents, MCP servers, tools, credentials, CI workflows, service accounts, cloud roles, policies and resources into one directed graph, then runs path queries to show administrative reach, secret access, internet-exposed production paths, cross-account trust chains and dormant privilege.
 
 [![CI](https://github.com/Amirhosseing/agent-identity-graph/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirhosseing/agent-identity-graph/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Amirhosseing/agent-identity-graph/badge)](https://scorecard.dev/viewer/?uri=github.com/Amirhosseing/agent-identity-graph)
 [![Release](https://img.shields.io/github/v/release/Amirhosseing/agent-identity-graph)](https://github.com/Amirhosseing/agent-identity-graph/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go 1.27.5+](https://img.shields.io/badge/Go-1.27.5%2B-00ADD8?logo=go&logoColor=white)](go.mod)
@@ -26,7 +27,7 @@ Agent Identity Graph maps AI agents, MCP servers, tools, credentials, CI workflo
 
 ## Project status
 
-**Alpha (`v0.6.0`).** The graph builder, read-only importers (including external MCPMap inventories), read-only live Kubernetes RBAC collector, 11 path queries, snapshot drift reports, least-privilege proposals (Terraform/JSON), Ed25519 snapshot signing, Neo4j Cypher export, and text/JSON/SARIF/Markdown/HTML reports are implemented and tested.
+**Alpha (`v0.6.1`).** The graph builder, read-only importers (including external MCPMap inventories), read-only live Kubernetes RBAC collector, 11 path queries, snapshot drift reports, least-privilege proposals (Terraform/JSON), Ed25519 snapshot signing, Neo4j Cypher export, and text/JSON/SARIF/Markdown/HTML reports are implemented and tested. Release archives ship with CycloneDX SBOMs, GitHub build-provenance attestations and keyless cosign signatures; CodeQL and OpenSSF Scorecard run in CI.
 
 - **44 nodes, 56 edges, 7 usage events** in the included demo snapshot
 - **11 / 11 built-in queries** produce explained findings on the demo
@@ -112,7 +113,26 @@ Inspect the demo case inputs in [`examples/demo/`](examples/demo/):
 | [k8s.json](examples/demo/k8s.json) | Production cluster, release-agent service account, namespace admin role |
 | [agent-preflight-report.json](examples/demo/agent-preflight-report.json) | Agent/MCP configuration findings from `agent-preflight` |
 | [usage.json](examples/demo/usage.json) | Seven observed access events used for dormant/unused analysis |
-| [snapshot.json](examples/demo/snapshot.json) | Deterministic built snapshot committed for docs, tests and `aig doctor` |
+| [snapshot.json](examples/demo/snapshot.json) | Deterministic built snapshot committed for docs, tests, schema validation and `aig doctor` |
+
+## Verifying releases
+
+Each GitHub release publishes five platform archives (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`), a CycloneDX 1.5 SBOM per archive (`aig_<version>_<os>_<arch>.cdx.json`), `checksums.txt`, GitHub build-provenance attestations and keyless Sigstore (cosign) signature bundles (`*.sigstore.json`). Provenance and cosign bundles cover the archives, the SBOMs and `checksums.txt`; the release workflow verifies every artifact before it is published.
+
+```sh
+# 1. Check archive and SBOM hashes
+sha256sum -c checksums.txt --ignore-missing
+
+# 2. Verify the GitHub build-provenance attestation for an archive
+gh attestation verify <archive> --repo Amirhosseing/agent-identity-graph
+
+# 3. Verify the keyless cosign signature bundle (replace <tag> with e.g. v0.6.1)
+cosign verify-blob --bundle <archive>.sigstore.json \
+  --certificate-identity "https://github.com/Amirhosseing/agent-identity-graph/.github/workflows/release.yml@refs/tags/<tag>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com <archive>
+```
+
+The same `gh attestation verify` and `cosign verify-blob` commands work for `*.cdx.json` SBOMs and `checksums.txt`. CodeQL (Go) and OpenSSF Scorecard run in CI alongside the Linux, Windows and macOS test matrix.
 
 ## Commands
 
@@ -274,7 +294,7 @@ Usage events (JSON/JSONL) ──► granted-vs-used ◄────────�
                                         diff · least-privilege proposals
 ```
 
-The engine, graph model and ID conventions are documented in [docs/graph-model.md](docs/graph-model.md).
+The engine, graph model and ID conventions are documented in [docs/graph-model.md](docs/graph-model.md). The snapshot JSON Schema (`agent-identity-graph/v1`, draft 2020-12) is published at [`schemas/agent-identity-graph.v1.schema.json`](schemas/agent-identity-graph.v1.schema.json) — see [`schemas/README.md`](schemas/README.md) for the compatibility policy — and the demo snapshot is validated against it in `go test ./...` (`internal/schemacheck`).
 
 ## Example: what the demo shows
 
@@ -315,11 +335,16 @@ agent-identity-graph/
 │   ├── leastpriv/              # least-privilege proposals (JSON + Terraform HCL)
 │   ├── report/                 # text, JSON, SARIF, Markdown, HTML renderers
 │   ├── snapshot/               # deterministic save/load, hash, Ed25519 keygen/sign/verify
+│   ├── schemacheck/            # stdlib-only JSON Schema validator + snapshot schema tests
 │   └── version/
 ├── policies/aig.rego           # external OPA policy pack
+├── schemas/                    # published JSON Schema for agent-identity-graph/v1 + policy
+├── scripts/
+│   ├── build-release.sh        # cross-platform archive build
+│   └── make-sbom.py            # CycloneDX 1.5 SBOMs + checksums.txt (stdlib only)
 ├── examples/demo/              # read-only exports + deterministic snapshot
 ├── docs/                       # graph model, input formats, queries, threat model
-└── .github/workflows/ci.yml
+└── .github/workflows/          # ci.yml, release.yml, codeql.yml, scorecard.yml
 ```
 
 ## Limits and roadmap

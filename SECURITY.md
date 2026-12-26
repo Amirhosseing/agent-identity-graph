@@ -4,10 +4,24 @@
 
 | Version | Supported |
 |---|---|
-| 0.1.x | Yes (alpha) |
-| < 0.1 | No |
+| 0.6.x | Yes (alpha) |
+| < 0.6 | No |
 
 Agent Identity Graph is alpha software. Fixes are applied to the latest release and `main`.
+
+## Release verification
+
+Starting with `v0.6.1`, every GitHub release publishes the platform archives, a CycloneDX 1.5 SBOM per archive (`*.cdx.json`), `checksums.txt`, GitHub build-provenance attestations and keyless Sigstore (cosign) signature bundles (`*.sigstore.json`). Verify downloaded assets before use:
+
+```sh
+sha256sum -c checksums.txt --ignore-missing
+gh attestation verify <archive> --repo Amirhosseing/agent-identity-graph
+cosign verify-blob --bundle <archive>.sigstore.json \
+  --certificate-identity "https://github.com/Amirhosseing/agent-identity-graph/.github/workflows/release.yml@refs/tags/<tag>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com <archive>
+```
+
+The same attestation and cosign verification commands apply to `*.cdx.json` and `checksums.txt`. CodeQL and OpenSSF Scorecard run in CI. See [README.md](README.md#verifying-releases) for details.
 
 ## Reporting a vulnerability
 

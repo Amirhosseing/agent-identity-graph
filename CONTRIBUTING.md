@@ -23,6 +23,12 @@ go vet ./...
 go run ./cmd/aig doctor
 ```
 
+`go test ./...` also runs the snapshot schema validation (`internal/schemacheck` validates `examples/demo/snapshot.json` against `schemas/agent-identity-graph.v1.schema.json` and exercises the validator). Release SBOMs and `checksums.txt` are produced by the stdlib-only `scripts/make-sbom.py`; run it locally against a `dist/` directory with:
+
+```sh
+python3 scripts/make-sbom.py --dist dist --tool "Agent Identity Graph" --version 0.6.1
+```
+
 Optional: OPA 1.23+ for the Rego policy pack:
 
 ```sh
@@ -61,8 +67,9 @@ opa eval -d policies/aig.rego -i examples/demo/snapshot.json 'data.aig.violation
 
 - Backward-incompatible changes to `agent-identity-graph/v1` require a schema version bump and migration notes.
 - Keep snapshot serialization deterministic: sort nodes, edges, usage and sources; never emit map-ordered output.
-- Any new node/edge type must be documented in `docs/graph-model.md`.
-- Unknown fields in snapshot loading must remain rejected.
+- Any new node/edge type must be documented in `docs/graph-model.md`, added to the enums in `schemas/agent-identity-graph.v1.schema.json`, and covered by the schema tests (additive optional fields only within `v1`).
+- Unknown fields in snapshot loading must remain rejected (the schema mirrors this with `additionalProperties: false`).
+- Changing the SBOM/checksum or release-signing steps? Keep `scripts/make-sbom.py` stdlib-only and deterministic (sorted components, `sort_keys=True`, fixed timestamp via `--timestamp` or `SOURCE_DATE_EPOCH`).
 
 ## Code style
 
@@ -90,9 +97,10 @@ If you add files, document them in `examples/demo` and the README table.
 
 ## Pull request checklist
 
-- [ ] `go test ./...` passes.
+- [ ] `go test ./...` passes (includes `internal/schemacheck` snapshot schema validation).
 - [ ] `go vet ./...` passes.
-- [ ] `go run ./cmd/aig doctor` passes with 10/10 demo query coverage.
+- [ ] `go run ./cmd/aig doctor` passes with 11/11 demo query coverage.
+- [ ] Snapshot format changes update `schemas/agent-identity-graph.v1.schema.json` and `schemas/README.md`; script changes keep `scripts/make-sbom.py` deterministic.
 - [ ] Demo snapshot rebuilt deterministically if inputs/importers changed.
 - [ ] Docs updated (input formats, graph model, queries, README, CHANGELOG).
 - [ ] No real account IDs, ARNs, tokens, keys, customer data or private snapshots in the PR.
