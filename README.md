@@ -59,6 +59,23 @@ It is intentionally **offline and snapshot-based** in this release: it reads exp
 - **Renders reports** as text, JSON, SARIF 2.1.0, Markdown and self-contained HTML.
 - **Treats exported inputs as untrusted data:** no cloud calls, no command execution, no telemetry, and no secrets required.
 
+## Install
+
+```sh
+# Homebrew (macOS/Linux; this repository doubles as a tap)
+brew tap Amirhosseing/agent-identity-graph https://github.com/Amirhosseing/agent-identity-graph && brew install aig
+
+# Scoop (Windows; this repository doubles as a bucket)
+scoop bucket add agent-identity-graph https://github.com/Amirhosseing/agent-identity-graph && scoop install aig
+
+# Go install (any platform with Go 1.27.5+)
+go install github.com/Amirhosseing/agent-identity-graph/cmd/aig@latest
+```
+
+Prebuilt archives for Linux, macOS and Windows (amd64/arm64) are attached to each [release](https://github.com/Amirhosseing/agent-identity-graph/releases); see [Verifying releases](#verifying-releases) to check hashes, provenance and signatures before use.
+
+**winget (Windows):** a singleton manifest lives at [`packaging/winget/Amirhosseing.Aig.yaml`](packaging/winget/Amirhosseing.Aig.yaml) with PackageIdentifier `Amirhosseing.Aig` (portable `aig` alias). The release workflow refreshes it from the release `checksums.txt`; **submission to [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) is manual**, so `winget install Amirhosseing.Aig` becomes available only after that PR is merged. See [`packaging/README.md`](packaging/README.md) for packaging details.
+
 ## Quick start
 
 Requires Go 1.27.5+.
@@ -339,9 +356,13 @@ agent-identity-graph/
 │   └── version/
 ├── policies/aig.rego           # external OPA policy pack
 ├── schemas/                    # published JSON Schema for agent-identity-graph/v1 + policy
+├── Formula/aig.rb              # Homebrew formula (this repo doubles as a tap)
+├── bucket/aig.json             # Scoop manifest (this repo doubles as a bucket)
+├── packaging/winget/           # winget singleton manifest (manual submission)
 ├── scripts/
 │   ├── build-release.sh        # cross-platform archive build
-│   └── make-sbom.py            # CycloneDX 1.5 SBOMs + checksums.txt (stdlib only)
+│   ├── make-sbom.py            # CycloneDX 1.5 SBOMs + checksums.txt (stdlib only)
+│   └── update_packaging.py     # refresh Homebrew/Scoop/winget manifests from checksums.txt
 ├── examples/demo/              # read-only exports + deterministic snapshot
 ├── docs/                       # graph model, input formats, queries, threat model
 └── .github/workflows/          # ci.yml, release.yml, codeql.yml, scorecard.yml

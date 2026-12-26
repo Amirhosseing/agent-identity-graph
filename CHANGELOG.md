@@ -4,6 +4,10 @@ All notable changes to Agent Identity Graph are documented here. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Distribution packaging: added a Homebrew formula (`Formula/aig.rb`, class `Aig`), a Scoop manifest (`bucket/aig.json`) and a winget singleton manifest (`packaging/winget/Amirhosseing.Aig.yaml`, PackageIdentifier `Amirhosseing.Aig`, manual submission) pinned to the v0.6.1 release assets and `checksums.txt` hashes. `scripts/update_packaging.py` (stdlib only) refreshes version, URLs, extract directory and SHA-256 hashes in all three manifests; the release workflow now runs it after publishing and commits any changes to `main` as `github-actions[bot]`. README adds an Install section with Homebrew, Scoop and `go install` instructions; packaging details live in `packaging/README.md`.
+
 ### Planned
 
 - Opt-in read-only live collectors for AWS IAM and GitHub org (GET-only, bounded, token from environment); Entra/Okta and CloudTrail JSONL import.

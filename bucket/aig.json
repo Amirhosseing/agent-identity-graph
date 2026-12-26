@@ -1,0 +1,29 @@
+{
+  "version": "0.6.1",
+  "description": "Blast-radius analysis for AI agents, MCP servers and cloud identities",
+  "homepage": "https://github.com/Amirhosseing/agent-identity-graph",
+  "license": "Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/Amirhosseing/agent-identity-graph/releases/download/v0.6.1/aig_0.6.1_windows_amd64.zip",
+      "hash": "155120dd226533b19f50fd4dbdc39c8e48bbc6fb742b8bb6d8fcd98fb850e557"
+    }
+  },
+  "extract_dir": "aig_0.6.1_windows_amd64",
+  "bin": "aig.exe",
+  "checkver": {
+    "github": "https://github.com/Amirhosseing/agent-identity-graph"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/Amirhosseing/agent-identity-graph/releases/download/v$version/aig_$version_windows_amd64.zip",
+        "hash": {
+          "url": "$baseurl/checksums.txt",
+          "regex": "$sha256\\s+aig_$version_windows_amd64\\.zip"
+        }
+      }
+    },
+    "extract_dir": "aig_$version_windows_amd64"
+  }
+}

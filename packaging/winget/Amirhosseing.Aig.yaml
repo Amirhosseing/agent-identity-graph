@@ -1,0 +1,42 @@
+# Created with wingetcreate. The release workflow refreshes PackageVersion,
+# InstallerUrl, RelativeFilePath and InstallerSha256 from checksums.txt via
+# scripts/update_packaging.py. Submission to microsoft/winget-pkgs is manual.
+PackageIdentifier: Amirhosseing.Aig
+PackageVersion: 0.6.1
+PackageLocale: en-US
+Publisher: Amirhosseing
+PublisherUrl: https://github.com/Amirhosseing
+PublisherSupportUrl: https://github.com/Amirhosseing/agent-identity-graph/issues
+PackageName: Agent Identity Graph
+PackageUrl: https://github.com/Amirhosseing/agent-identity-graph
+License: Apache-2.0
+LicenseUrl: https://github.com/Amirhosseing/agent-identity-graph/blob/main/LICENSE
+ShortDescription: Blast-radius analysis for AI agents, MCP servers and cloud identities
+Description: >-
+  Agent Identity Graph maps AI agents, MCP servers, tools, credentials, CI
+  workflows, service accounts, cloud roles, policies and resources into one
+  directed graph, then runs path queries to show administrative reach, secret
+  access, internet-exposed production paths, cross-account trust chains and
+  dormant privilege. It is an offline, snapshot-based CLI that reads exported
+  JSON and never calls cloud APIs.
+Moniker: aig
+Tags:
+  - security
+  - ai
+  - mcp
+  - agents
+  - identity
+  - graph
+  - devsecops
+ReleaseNotesUrl: https://github.com/Amirhosseing/agent-identity-graph/releases/latest
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: aig_0.6.1_windows_amd64/aig.exe
+        PortableCommandAlias: aig
+    InstallerUrl: https://github.com/Amirhosseing/agent-identity-graph/releases/download/v0.6.1/aig_0.6.1_windows_amd64.zip
+    InstallerSha256: 155120DD226533B19F50FD4DBDC39C8E48BBC6FB742B8BB6D8FCD98FB850E557
+ManifestType: singleton
+ManifestVersion: 1.6.0
