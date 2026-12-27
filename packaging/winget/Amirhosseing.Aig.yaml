@@ -2,7 +2,7 @@
 # InstallerUrl, RelativeFilePath and InstallerSha256 from checksums.txt via
 # scripts/update_packaging.py. Submission to microsoft/winget-pkgs is manual.
 PackageIdentifier: Amirhosseing.Aig
-PackageVersion: 0.6.1
+PackageVersion: 0.7.0
 PackageLocale: en-US
 Publisher: Amirhosseing
 PublisherUrl: https://github.com/Amirhosseing
@@ -34,9 +34,9 @@ Installers:
     InstallerType: zip
     NestedInstallerType: portable
     NestedInstallerFiles:
-      - RelativeFilePath: aig_0.6.1_windows_amd64/aig.exe
+      - RelativeFilePath: aig_0.7.0_windows_amd64/aig.exe
         PortableCommandAlias: aig
-    InstallerUrl: https://github.com/Amirhosseing/agent-identity-graph/releases/download/v0.6.1/aig_0.6.1_windows_amd64.zip
-    InstallerSha256: 155120DD226533B19F50FD4DBDC39C8E48BBC6FB742B8BB6D8FCD98FB850E557
+    InstallerUrl: https://github.com/Amirhosseing/agent-identity-graph/releases/download/v0.7.0/aig_0.7.0_windows_amd64.zip
+    InstallerSha256: 3AD2B00EC3B416EC43F7CE3DEC6967E343DB259C325CD79428D86740613339A9
 ManifestType: singleton
 ManifestVersion: 1.6.0
