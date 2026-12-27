@@ -123,6 +123,69 @@ func TestPublishedSchemaRejectsInvalidSnapshots(t *testing.T) {
 	}
 }
 
+// TestCollectorFixturesAndAdditiveSnapshotValidate is a contract test: the
+// synthetic collector/importer fixtures under examples/fixtures are valid JSON
+// with the expected schema ids, and a snapshot using the additive attributes
+// produced by the new importers validates against agent-identity-graph/v1.
+// (cmd/aig tests build the fixtures through `aig build` and validate the
+// snapshot structure.)
+func TestCollectorFixturesAndAdditiveSnapshotValidate(t *testing.T) {
+	root := repoRoot(t)
+	schemaBytes, err := os.ReadFile(schemaPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{
+		"examples/fixtures/aws-iam-export.json",
+		"examples/fixtures/github-org-export.json",
+		"examples/fixtures/gcp-iam.json",
+	} {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("fixture %s missing: %v", rel, err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatalf("fixture %s is not valid JSON: %v", rel, err)
+		}
+		if doc["schema"] == nil {
+			t.Errorf("fixture %s missing schema field", rel)
+		}
+	}
+	// A minimal snapshot using the additive attributes produced by the new
+	// importers (GitHub team/user grants, GCP project resources, Vault paths)
+	// must validate: node attributes are open, and edge types stay in the enum.
+	snap := map[string]any{
+		"schema":       "agent-identity-graph/v1",
+		"generated_at": "2026-12-27T00:00:00Z",
+		"sources":      []any{"aws-iam:examples/fixtures/aws-iam-export.json", "github-org:examples/fixtures/github-org-export.json", "gcp-iam:examples/fixtures/gcp-iam.json", "vault-policy:examples/fixtures/vault-policy.hcl"},
+		"nodes": []any{
+			map[string]any{"id": "identity:github:acme:team:platform", "type": "Identity", "name": "Platform", "provider": "github", "attributes": map[string]any{"kind": "GitHubTeam", "team_slug": "platform"}},
+			map[string]any{"id": "credential:github-deploy-key-acme-agent-platform-7", "type": "Credential", "name": "acme/agent-platform deploy key: ci-deploy", "provider": "github", "sensitivity": "high", "attributes": map[string]any{"kind": "deploy-key", "read_only": false}},
+			map[string]any{"id": "identity:aws:oidc:token-actions-githubusercontent-com", "type": "Identity", "name": "token.actions.githubusercontent.com", "provider": "aws", "attributes": map[string]any{"oidc_provider": true, "client_ids": []any{"sts.amazonaws.com"}}},
+			map[string]any{"id": "resource:github:acme/agent-platform", "type": "Resource", "name": "acme/agent-platform", "provider": "github", "attributes": map[string]any{"resource_type": "repository", "visibility": "private"}},
+			map[string]any{"id": "resource:vault:secret-data-ci", "type": "Resource", "name": "vault:secret/data/ci/*", "provider": "vault", "sensitivity": "high", "attributes": map[string]any{"resource_type": "vault_path", "wildcard": true}},
+			map[string]any{"id": "identity:gcp:ci-deploy-acme-prod-iam-gserviceaccount-com", "type": "Identity", "name": "ci-deploy@acme-prod.iam.gserviceaccount.com", "provider": "gcp", "attributes": map[string]any{"kind": "GCPServiceAccount"}},
+		},
+		"edges": []any{
+			map[string]any{"from": "identity:github:acme:team:platform", "to": "resource:github:acme/agent-platform", "type": "grants", "actions": []any{"repo:admin", "repo:read", "repo:write"}, "admin": true, "write": true, "read": true},
+			map[string]any{"from": "credential:github-deploy-key-acme-agent-platform-7", "to": "resource:github:acme/agent-platform", "type": "grants", "actions": []any{"repo:read", "repo:write"}, "write": true, "read": true},
+			map[string]any{"from": "identity:aws:oidc:token-actions-githubusercontent-com", "to": "role:aws:ci-deploy", "type": "can_assume", "conditions": []any{"StringEquals:token.actions.githubusercontent.com:aud=sts.amazonaws.com"}},
+			map[string]any{"from": "workflow:acme/agent-platform:release.yml", "to": "identity:gcp:ci-deploy-acme-prod-iam-gserviceaccount-com", "type": "assumes", "conditions": []any{"workloadIdentity:github-pool/github-provider/attribute.repository/acme/agent-platform"}},
+		},
+		"usage": []any{
+			map[string]any{"timestamp": "2026-12-20T10:00:00Z", "principal": "identity:github:acme:team:platform", "action": "repo:read", "resource": "resource:github:acme/agent-platform"},
+		},
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateBytes(schemaBytes, raw); err != nil {
+		t.Errorf("additive collector snapshot failed schema validation: %v", err)
+	}
+}
+
 func TestValidatorKeywords(t *testing.T) {
 	const defs = `"$defs":{"item":{"type":"object","required":["name"],"properties":{"name":{"type":"string","pattern":"^[a-z]+$"},"count":{"type":"integer","minimum":1,"maximum":5}}}}`
 	cases := []struct {

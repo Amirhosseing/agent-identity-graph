@@ -75,6 +75,41 @@ func TestRenderFormats(t *testing.T) {
 	}
 }
 
+func TestReportOptionsAreAdditive(t *testing.T) {
+	g, _, err := snapshot.Load(filepath.Join("..", "..", "examples", "demo", "snapshot.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Default report JSON must not contain the optional attribution fields.
+	def, err := RenderJSON(Build(g, nil, "test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"usage_since", "usage_until", "max_hops"} {
+		if strings.Contains(def, `"`+field+`"`) {
+			t.Errorf("default report unexpectedly contains %q", field)
+		}
+	}
+	// Non-default options are recorded, canonicalized to UTC.
+	rep := BuildWithOptions(g, nil, "test", Options{UsageSince: "2026-12-16T03:30:00+03:30", UsageUntil: "2026-12-17T00:00:00Z", MaxHops: 5})
+	if rep.UsageSince != "2026-12-16T00:00:00Z" || rep.UsageUntil != "2026-12-17T00:00:00Z" || rep.MaxHops != 5 {
+		t.Errorf("report options = since %q until %q hops %d", rep.UsageSince, rep.UsageUntil, rep.MaxHops)
+	}
+	out, err := RenderJSON(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"usage_since": "2026-12-16T00:00:00Z"`, `"usage_until": "2026-12-17T00:00:00Z"`, `"max_hops": 5`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("windowed report missing %s", want)
+		}
+	}
+	// The default hop bound is omitted.
+	if rep := BuildWithOptions(g, nil, "test", Options{MaxHops: 3}); rep.MaxHops != 0 {
+		t.Errorf("default max hops should be omitted, got %d", rep.MaxHops)
+	}
+}
+
 func TestHTMLEscapesUntrustedNodeNames(t *testing.T) {
 	r := Report{
 		Schema:  "agent-identity-graph.report/v1",

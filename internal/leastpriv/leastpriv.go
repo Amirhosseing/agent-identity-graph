@@ -63,6 +63,7 @@ type Plan struct {
 	Tool        string       `json:"tool"`
 	Version     string       `json:"version"`
 	Snapshot    SnapshotInfo `json:"snapshot"`
+	Attribution *Attribution `json:"attribution,omitempty"`
 	Nodes       int          `json:"nodes"`
 	Edges       int          `json:"edges"`
 	UsageEvents int          `json:"usage_events"`
@@ -70,9 +71,32 @@ type Plan struct {
 	Proposals   []Proposal   `json:"proposals"`
 }
 
-// Build derives least-privilege proposals from g.
+// Attribution records the usage-attribution options a plan was built with. It
+// is emitted only when non-default options (a time window or a non-default hop
+// bound) were requested, keeping default output unchanged.
+type Attribution struct {
+	Since   string `json:"since,omitempty"`
+	Until   string `json:"until,omitempty"`
+	MaxHops int    `json:"max_hops"`
+}
+
+// Build derives least-privilege proposals from g with default attribution
+// options (transitive attribution up to grants.DefaultMaxHops hops, no window).
 func Build(g *model.Graph, version string) Plan {
-	sum := g.Summarize()
+	plan, _ := BuildWithOptions(g, version, grants.Options{})
+	return plan
+}
+
+// BuildWithOptions derives least-privilege proposals from g using transitive
+// usage attribution and optional time-window filtering. Usage events outside
+// the window are excluded from the plan and from its usage_events count.
+func BuildWithOptions(g *model.Graph, version string, opts grants.Options) (Plan, error) {
+	norm, err := opts.Normalize()
+	if err != nil {
+		return Plan{}, err
+	}
+	scoped := grants.FilterUsage(g, norm)
+	sum := scoped.Summarize()
 	sources := append([]string(nil), g.Sources...)
 	sort.Strings(sources)
 	plan := Plan{
@@ -89,19 +113,22 @@ func Build(g *model.Graph, version string) Plan {
 		},
 		Proposals: []Proposal{},
 	}
-	if len(g.Usage) == 0 {
-		// Without usage events no grant can be shown to be exercised or unused.
-		return plan
+	if norm.HasWindow() || norm.MaxHops != grants.DefaultMaxHops {
+		plan.Attribution = &Attribution{Since: norm.Since, Until: norm.Until, MaxHops: norm.MaxHops}
 	}
-	for _, e := range grants.GrantEdges(g) {
-		src := g.Node(e.From)
-		tgt := g.Node(e.To)
+	if len(scoped.Usage) == 0 {
+		// Without in-window usage events no grant can be shown to be exercised or unused.
+		return plan, nil
+	}
+	for _, e := range grants.GrantEdges(scoped) {
+		src := scoped.Node(e.From)
+		tgt := scoped.Node(e.To)
 		if src == nil || tgt == nil {
 			continue
 		}
-		principals := grants.Principals(g, e.From)
-		used, unused := grants.Evaluate(g, e, principals)
-		observed := grants.MatchingObservedActions(e, grants.ObservedActions(g, principals, e.To))
+		principals := grants.PrincipalsWith(scoped, e.From, norm)
+		used, unused := grants.EvaluateWith(scoped, e, principals, norm)
+		observed := grants.MatchingObservedActions(e, grants.ObservedActionsWith(scoped, principals, e.To, norm))
 		wildcard := grants.IsWildcardOrAdmin(e)
 		// An exercised wildcard grant is still over-broad: emit a scoping
 		// proposal that replaces it with the actions observed in usage.
@@ -141,7 +168,7 @@ func Build(g *model.Graph, version string) Plan {
 			p.Type = TypeRemoveUnusedGrant
 			p.Severity = "medium"
 		}
-		p.Rationale = rationale(g, p)
+		p.Rationale = rationale(scoped, p)
 		p.ID = proposalID(p)
 		plan.Proposals = append(plan.Proposals, p)
 	}
@@ -166,7 +193,7 @@ func Build(g *model.Graph, version string) Plan {
 		plan.Summary.BySeverity[p.Severity]++
 	}
 	plan.Summary.Total = len(plan.Proposals)
-	return plan
+	return plan, nil
 }
 
 // scopeRemoveActions lists the wildcard actions being replaced, plus any
@@ -278,6 +305,16 @@ func RenderTerraform(g *model.Graph, plan Plan) string {
 	fmt.Fprintf(&b, "# schema: %s\n", Schema)
 	fmt.Fprintf(&b, "# generated offline by aig %s (no cloud calls, no state changes)\n", commentSafe(plan.Version))
 	fmt.Fprintf(&b, "# snapshot: generated_at=%s nodes=%d edges=%d usage_events=%d\n", dashIfEmpty(plan.Snapshot.GeneratedAt), plan.Nodes, plan.Edges, plan.UsageEvents)
+	if a := plan.Attribution; a != nil {
+		since, until := a.Since, a.Until
+		if since == "" {
+			since = "-"
+		}
+		if until == "" {
+			until = "-"
+		}
+		fmt.Fprintf(&b, "# attribution: since=%s until=%s max_hops=%d\n", commentSafe(since), commentSafe(until), a.MaxHops)
+	}
 	fmt.Fprintf(&b, "# summary: %d proposal(s)", plan.Summary.Total)
 	typeKeys := sortedMapKeys(plan.Summary.ByType)
 	for _, k := range typeKeys {

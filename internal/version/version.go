@@ -2,7 +2,7 @@ package version
 
 // Overridden at build time with -ldflags.
 var (
-	Version = "0.6.1"
+	Version = "0.7.0"
 	Commit  = "unknown"
 	Date    = "unknown"
 )

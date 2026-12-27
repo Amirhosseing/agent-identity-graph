@@ -2,18 +2,42 @@
 
 All notable changes to Agent Identity Graph are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-27
+
+### Added
+
+- **Read-only live AWS IAM collector** `aig collect aws [--region R] [--endpoint URL] [--environment E] [--owner O] [--max-pages N] [--max-requests N] [--timeout D] [-o FILE]`: stdlib-only AWS Signature Version 4 client (`AWS4-HMAC-SHA256`, region/service `iam`), credentials read only from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and optional `AWS_SESSION_TOKEN` (region from `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION`, else `us-east-1`). Calls only `ListRoles`, `GetRole`, `ListRolePolicies`, `GetRolePolicy`, `ListAttachedRolePolicies`, `GetPolicy`, `GetPolicyVersion`, `ListOpenIDConnectProviders` and `GetOpenIDConnectProvider`. Emits `aws-iam-export/v1` (account, roles with trust policy + inline + attached managed policies, OIDC providers) with bounded `IsTruncated`/`Marker` pagination, request budget, 8 MiB response cap, repeated-marker loop detection and XML error parsing (code, message, request ID). Credentials are never printed or written to exports; managed policy documents are fetched once and cached per ARN.
+- **AWS IAM collector importer** `aig build --aws-iam FILE` (repeatable): adds the AWS account (`identity:aws:account:<id>`), OIDC providers (`identity:aws:oidc:<slug(url)>`), roles, `can_assume` trust edges (including OIDC provider → role and public/account/role/service/federated principals, same semantics as `--aws`), inline and attached policies (`Role -[has_policy]-> Policy`, `Policy -[allows]-> Resource`, `"*"` resources expanded by `Finalize` across AWS resources in the graph).
+- **Read-only live GitHub org collector** `aig collect github --org NAME [--api-url URL] [--max-pages N] [--max-repos N] [--max-requests N] [--timeout D] [-o FILE]`: GET-only requests to `/orgs/{org}/repos`, `/orgs/{org}/teams`, `/orgs/{org}/teams/{team}/repos`, `/repos/{org}/{repo}/keys` and `/repos/{org}/{repo}/collaborators` with token only from `GITHUB_TOKEN`/`GH_TOKEN`. Bounded `Link` pagination, repository cap, request budget, 8 MiB response cap; 403/404 on teams, deploy keys or collaborators degrades to a warning while 401, rate-limit exhaustion and other errors abort. Emits `github-org-export/v1`; deploy-key material is never copied into the export.
+- **GitHub org importer** `aig build --github-org FILE` (repeatable): repositories → `Resource resource:github:<org>/<repo>` (`resource_type: "repository"`, merged with an existing `--github` repository node when present), teams → `Identity` (`kind: "GitHubTeam"`) with `grants` edges to repositories (permission → `repo:read|write|admin` actions and flags), deploy keys → `Credential` (`kind: "deploy-key"`, sensitive) with `grants` edges (`repo:read` for read-only keys, `repo:write` + `repo:read` otherwise), collaborators → `Identity` (`GitHubUser`/`GitHubBot`) with `grants` edges.
+- **Transitive, bounded usage attribution** for `AIG-011` and `aig least-privilege`: attributed principals for a grant are the grant source plus every node reaching it through at most `--max-hops N` attribution edges (`maps_to`, `assumes`, `has_policy`, `has_credential`, `uses_identity`, `bound_to`, `uses`), traversed breadth-first in reverse, cycle-safe, default 3, valid 1–10 (`1` = direct only). `can_assume` trust edges are deliberately not attribution edges. `internal/grants` gains `Options{Since, Until, MaxHops}`, `PrincipalsWith`, `ObservedActionsWith`, `EvaluateWith`, `FilterUsage`, `PrincipalUsageCountWith` and `AttributionEdgeTypes`.
+- **Time-window filtering** `--since RFC3339` / `--until RFC3339` (inclusive) on `aig analyze` and `aig least-privilege` (and `analyze.Options` / `leastpriv.BuildWithOptions` in Go): `AIG-008`, `AIG-009` and `AIG-011` and least-privilege proposals consider only in-window usage events; events with an empty or unparseable timestamp are excluded once a window is set; an empty window behaves like a snapshot without usage. Invalid timestamps, `since > until` and out-of-range hop counts fail with a clear error.
+- **Additive output metadata:** `aig analyze --out json` adds `usage_since`, `usage_until` (when a window is set) and `max_hops` (when non-default) via `report.BuildWithOptions`; `aig least-privilege --out json` adds `attribution: {since, until, max_hops}` when non-default and counts only in-window usage events; Terraform output gains a `# attribution: ...` header line when non-default. Default outputs are unchanged.
+- **HashiCorp Vault policy importer** `aig build --vault-policy FILE` (repeatable): accepts Vault policy text (`path "<pattern>" { capabilities = [...] }`, `#`/`//` comments, `+`/`-` path prefixes), a JSON `{"name","policy"}` object, or JSON `{"policies":[...]}` / array. Each policy becomes `role:vault:<slug>` + `policy:vault:<slug>`; each path becomes `resource:vault:<slug>` with `allows` edges carrying the capabilities (`read`/`list` → read, `create`/`update`/`patch`/`delete` → write, `sudo` → admin+write, `deny` skipped). Malformed policies fail with a line/offset error.
+- **GCP IAM importer** `aig build --gcp-iam FILE` (repeatable, `gcp-iam-export/v1`): project resource, service accounts (`identity:gcp:<slug(email)>`), Workload Identity Federation bindings (principal → service account `assumes` edge with conditions; principal may be an existing node, a canonical `workflow:`/`agent:`/`credential:`/`role:` ID from another importer, or synthesized), IAM policy bindings (one policy per role, `Identity -[has_policy]-> Policy`, `Policy -[allows]-> Resource` or the project; well-known predefined roles mapped to synthetic actions), and explicit `grants`.
+- Synthetic fixtures under `examples/fixtures/` (`aws-iam-export.json`, `github-org-export.json`, `vault-policy.hcl`, `vault-policies.json`, `gcp-iam.json`, `usage-multihop.json`).
+- Tests: offline `httptest` collector tests (SigV4 `Authorization` header shape and independent signature verification, the published AWS `get-vanilla` known-answer vector, pagination via `IsTruncated`/`Marker` and `Link`, XML/JSON error handling, request budgets, pagination caps, loop detection, token/secret non-leakage), importer unit tests, CLI tests (`collect aws|github` → `build --aws-iam|--github-org` → `analyze`/`export`, `--vault-policy`, `--gcp-iam`, windowed/hop-bounded `analyze` and `least-privilege`), schema contract test validating snapshots built from every fixture, and Go benchmarks in `internal/analyze` and `internal/grants`.
+- Documentation: `docs/benchmark.md` (reproducible method and measured results on synthetic fixtures), `docs/comparison.md` (what `aig` does and does not replace), README Documentation index, and updated README, `docs/input-formats.md` (exact mappings for all new formats), `docs/graph-model.md`, `docs/queries.md`, `docs/threat-model.md`, `SECURITY.md`, `CONTRIBUTING.md`, `schemas/README.md`.
 
 ### Changed
 
+- `model.ActionFlags`: the verbs `admin` and `owner` now also set the `admin` flag (GitHub `repo:admin`, GCP `gcp:owner`), and `access` is a read verb (`secretmanager.versions.access`). Existing demo classifications are unchanged (demo counts remain 42 findings and 21 proposals).
+- `AIG-011` explanations now state the hop bound and the usage window (when set); `AIG-011` query description and `aig queries` text mention transitive attribution and time windows.
+- `aig analyze` and `aig least-privilege` help text and `aig collect` usage list the new collectors and flags.
+- Demo snapshot inputs and default outputs are unchanged (44 nodes, 56 edges, 7 usage events, 11/11 query coverage, 42 findings, 21 least-privilege proposals).
+- Version bump to `0.7.0` (`internal/version`, `cmd/aig` version test, `scripts/build-release.sh` default, README status/docs); `schemas/agent-identity-graph.v1.schema.json` description notes that v0.7 importers are additive and reuse existing node/edge types.
 - Distribution packaging: added a Homebrew formula (`Formula/aig.rb`, class `Aig`), a Scoop manifest (`bucket/aig.json`) and a winget singleton manifest (`packaging/winget/Amirhosseing.Aig.yaml`, PackageIdentifier `Amirhosseing.Aig`, manual submission) pinned to the v0.6.1 release assets and `checksums.txt` hashes. `scripts/update_packaging.py` (stdlib only) refreshes version, URLs, extract directory and SHA-256 hashes in all three manifests; the release workflow now runs it after publishing and commits any changes to `main` as `github-actions[bot]`. README adds an Install section with Homebrew, Scoop and `go install` instructions; packaging details live in `packaging/README.md`.
+
+### Fixed
+
+- `internal/drift` risk-delta test now exercises transitive attribution: an `agent:a` usage event counts for `policy:p` through `uses → has_policy` (2 hops), while an unrelated identity's usage does not, and a `can_assume` trust edge never attributes usage.
+- `go.mod` remains dependency-free (standard library only); AWS SigV4 and the GitHub REST client are implemented with `crypto/hmac`, `crypto/sha256`, `net/http` and `encoding/xml`/`encoding/json`.
 
 ### Planned
 
-- Opt-in read-only live collectors for AWS IAM and GitHub org (GET-only, bounded, token from environment); Entra/Okta and CloudTrail JSONL import.
-- Transitive multi-hop usage attribution and time-window filtering for unused-grant and least-privilege analysis.
-- Optional PostgreSQL snapshot store and live Neo4j synchronization.
-- GCP IAM, Entra ID/Okta and Vault policy importers.
+- Entra ID/Okta and CloudTrail JSONL import; AWS IAM users/groups/access keys and GitHub Actions secrets/workflow files in the collectors.
+- Optional PostgreSQL snapshot store and live Neo4j synchronization; change-aware drift over historical snapshots.
+- Permission boundaries/SCPs, resource policies and condition satisfiability in IAM evaluation.
 
 ## [0.6.1] - 2026-12-26
 
@@ -104,7 +128,8 @@ Initial alpha release.
 - No persistent server, live Neo4j/PostgreSQL store or multi-user web UI in this release; Neo4j import is via an exported Cypher script.
 - Usage attribution is direct (principal-only), not transitive.
 
-[Unreleased]: https://github.com/Amirhosseing/agent-identity-graph/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/Amirhosseing/agent-identity-graph/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.7.0
 [0.6.1]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.6.1
 [0.6.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.6.0
 [0.5.0]: https://github.com/Amirhosseing/agent-identity-graph/releases/tag/v0.5.0

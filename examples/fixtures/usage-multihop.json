@@ -1,0 +1,8 @@
+{
+  "events": [
+    {"timestamp": "2026-12-10T10:00:00Z", "principal": "agent:release-agent", "action": "s3:PutObject", "resource": "resource:aws:prod-artifacts-bucket"},
+    {"timestamp": "2026-12-18T10:00:00Z", "principal": "agent:release-agent", "action": "s3:GetObject", "resource": "resource:aws:prod-artifacts-bucket"},
+    {"timestamp": "2026-12-18T10:05:00Z", "principal": "workflow:acme/agent-platform:release.yml", "action": "s3:PutObject", "resource": "resource:aws:prod-deploy-target"},
+    {"timestamp": "2026-12-18T10:10:00Z", "principal": "agent:release-agent", "action": "s3:GetObject", "resource": "resource:aws:prod-config-secret"}
+  ]
+}

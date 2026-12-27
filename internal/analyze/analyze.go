@@ -8,8 +8,20 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Amirhosseing/agent-identity-graph/internal/grants"
 	"github.com/Amirhosseing/agent-identity-graph/internal/model"
 )
+
+// Options configures analysis. The zero value runs every built-in query with
+// default (bounded, transitive) usage attribution and no time window.
+type Options struct {
+	// UsageSince and UsageUntil are optional inclusive RFC3339 bounds on the
+	// usage events considered by usage-aware queries (AIG-008, AIG-009, AIG-011).
+	UsageSince string
+	UsageUntil string
+	// MaxHops bounds transitive usage attribution for AIG-011 (0 = default 3).
+	MaxHops int
+}
 
 // PathStep is one node in an explained path. For steps after the first, the
 // Edge* fields describe the edge used to enter this node.
@@ -212,20 +224,35 @@ func newFinding(ruleID, severity, summary, explanation, remediation string, tags
 	return f
 }
 
-// Run executes all built-in queries, or only queryID when non-empty.
+// Run executes all built-in queries, or only queryID when non-empty, with
+// default options (transitive attribution up to grants.DefaultMaxHops hops, no
+// time window).
 func Run(g *model.Graph, queryID string) ([]Finding, error) {
+	return RunWithOptions(g, queryID, Options{})
+}
+
+// RunWithOptions executes all built-in queries, or only queryID when non-empty,
+// with the given attribution and time-window options. Usage-aware queries
+// (AIG-008, AIG-009, AIG-011) evaluate only in-window usage events; without a
+// window every event is considered.
+func RunWithOptions(g *model.Graph, queryID string, opts Options) ([]Finding, error) {
 	queryID = strings.ToUpper(strings.TrimSpace(queryID))
 	if queryID != "" {
 		if _, ok := queryByID(queryID); !ok {
 			return nil, fmt.Errorf("unknown query %q (run `aig queries` to list queries)", queryID)
 		}
 	}
+	gopts, err := (grants.Options{Since: opts.UsageSince, Until: opts.UsageUntil, MaxHops: opts.MaxHops}).Normalize()
+	if err != nil {
+		return nil, err
+	}
+	scoped := grants.FilterUsage(g, gopts)
 	var findings []Finding
 	for _, q := range Queries() {
 		if queryID != "" && q.ID != queryID {
 			continue
 		}
-		findings = append(findings, runQuery(g, q)...)
+		findings = append(findings, runQuery(scoped, q, gopts)...)
 	}
 	// One finding per rule/start/target keeps reports readable: when several
 	// paths reach the same target, keep the shortest (then first) path.

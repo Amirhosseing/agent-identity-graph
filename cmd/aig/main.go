@@ -17,6 +17,7 @@ import (
 	"github.com/Amirhosseing/agent-identity-graph/internal/analyze"
 	"github.com/Amirhosseing/agent-identity-graph/internal/collect"
 	"github.com/Amirhosseing/agent-identity-graph/internal/drift"
+	"github.com/Amirhosseing/agent-identity-graph/internal/grants"
 	"github.com/Amirhosseing/agent-identity-graph/internal/importer"
 	"github.com/Amirhosseing/agent-identity-graph/internal/leastpriv"
 	"github.com/Amirhosseing/agent-identity-graph/internal/model"
@@ -92,11 +93,13 @@ Usage:
 
 Commands:
   build      Build a signed-ready graph snapshot from read-only exports
-  collect    Read-only live collectors that emit existing export formats (k8s)
+  collect    Read-only live collectors: k8s, aws (IAM), github (org)
   analyze    Run built-in path queries against a snapshot and render findings
+             (optional --since/--until RFC3339 usage window and --max-hops N)
   diff       Compare two snapshots and report node/edge/usage/risk drift
   least-privilege
-             Derive scoped policy and unused-grant proposals (Terraform or JSON)
+             Derive scoped policy and unused-grant proposals (Terraform or JSON);
+             supports --since/--until and --max-hops like analyze
   queries    List built-in identity path queries
   export     Export a snapshot for Neo4j (Cypher) or canonical snapshot JSON
   explain    Explain one finding and its full graph path
@@ -107,10 +110,14 @@ Commands:
 Build inputs (repeatable flags):
   --github FILE            GitHub/agent manifest export (JSON)
   --aws FILE               AWS IAM roles, trust policies and resources (JSON)
+  --aws-iam FILE           AWS IAM collector export (aws-iam-export/v1 from 'aig collect aws')
   --k8s FILE               Kubernetes RBAC export (JSON)
   --agent FILE             Agent/MCP manifest (same schema as GitHub sections)
   --agent-preflight FILE   agent-preflight JSON report
   --mcpmap FILE            MCPMap inventory JSON (mcpmap.inventory/v1; external ASM nodes)
+  --github-org FILE        GitHub org collector export (github-org-export/v1 from 'aig collect github')
+  --vault-policy FILE      HashiCorp Vault policy (HCL-ish text or JSON)
+  --gcp-iam FILE           GCP IAM export (gcp-iam-export/v1: service accounts, workload identity, bindings)
   --usage FILE             Usage events JSON or JSONL (granted vs used)
   -o, --output FILE        Snapshot path (default snapshot.json)
   --generated-at TIME      Fixed RFC3339 timestamp for reproducible snapshots
@@ -237,13 +244,18 @@ func validFormat(s string) bool {
 
 func cmdBuild(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("build", stderr)
-	var githubFiles, awsFiles, k8sFiles, agentFiles, preflightFiles, mcpmapFiles, usageFiles stringList
+	var githubFiles, awsFiles, awsIAMFiles, k8sFiles, agentFiles, preflightFiles, mcpmapFiles, usageFiles stringList
+	var githubOrgFiles, vaultPolicyFiles, gcpIAMFiles stringList
 	fs.Var(&githubFiles, "github", "GitHub/agent manifest export JSON (repeatable)")
 	fs.Var(&awsFiles, "aws", "AWS IAM export JSON (repeatable)")
+	fs.Var(&awsIAMFiles, "aws-iam", "AWS IAM collector export (aws-iam-export/v1; repeatable)")
 	fs.Var(&k8sFiles, "k8s", "Kubernetes RBAC export JSON (repeatable)")
 	fs.Var(&agentFiles, "agent", "agent/MCP manifest JSON (repeatable)")
 	fs.Var(&preflightFiles, "agent-preflight", "agent-preflight JSON report (repeatable)")
 	fs.Var(&mcpmapFiles, "mcpmap", "MCPMap inventory JSON (repeatable)")
+	fs.Var(&githubOrgFiles, "github-org", "GitHub org collector export (github-org-export/v1; repeatable)")
+	fs.Var(&vaultPolicyFiles, "vault-policy", "HashiCorp Vault policy HCL or JSON (repeatable)")
+	fs.Var(&gcpIAMFiles, "gcp-iam", "GCP IAM export (gcp-iam-export/v1; repeatable)")
 	fs.Var(&usageFiles, "usage", "usage events JSON/JSONL (repeatable)")
 	output := fs.String("output", "", "snapshot output path (default snapshot.json)")
 	fs.StringVar(output, "o", "", "snapshot output path (alias for --output)")
@@ -260,9 +272,9 @@ func cmdBuild(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	if len(positional) > 0 {
-		return fail(stderr, fmt.Errorf("build takes no positional arguments (got %q); use --github/--aws/--k8s/--agent/--agent-preflight/--mcpmap/--usage", positional[0]))
+		return fail(stderr, fmt.Errorf("build takes no positional arguments (got %q); use --github/--aws/--aws-iam/--k8s/--agent/--agent-preflight/--mcpmap/--github-org/--vault-policy/--gcp-iam/--usage", positional[0]))
 	}
-	if len(githubFiles)+len(awsFiles)+len(k8sFiles)+len(agentFiles)+len(preflightFiles)+len(mcpmapFiles)+len(usageFiles) == 0 {
+	if len(githubFiles)+len(awsFiles)+len(awsIAMFiles)+len(k8sFiles)+len(agentFiles)+len(preflightFiles)+len(mcpmapFiles)+len(githubOrgFiles)+len(vaultPolicyFiles)+len(gcpIAMFiles)+len(usageFiles) == 0 {
 		fs.Usage()
 		return fail(stderr, fmt.Errorf("no inputs provided"))
 	}
@@ -285,10 +297,14 @@ func cmdBuild(args []string, stdout, stderr io.Writer) int {
 	sources := []source{
 		{"github", githubFiles, importer.ImportGitHub},
 		{"aws", awsFiles, importer.ImportAWS},
+		{"aws-iam", awsIAMFiles, importer.ImportAWSIAM},
 		{"k8s", k8sFiles, importer.ImportK8s},
 		{"agent", agentFiles, importer.ImportGitHub},
 		{"agent-preflight", preflightFiles, importer.ImportAgentPreflight},
 		{"mcpmap", mcpmapFiles, importer.ImportMCPMap},
+		{"github-org", githubOrgFiles, importer.ImportGitHubOrg},
+		{"vault-policy", vaultPolicyFiles, importer.ImportVaultPolicy},
+		{"gcp-iam", gcpIAMFiles, importer.ImportGCPIAM},
 		{"usage", usageFiles, importer.ImportUsage},
 	}
 	// Usage events resolve ARNs/names against the graph, so import them last.
@@ -326,18 +342,128 @@ func cmdBuild(args []string, stdout, stderr io.Writer) int {
 func cmdCollect(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, "Usage: aig collect <collector> [flags]")
-		fmt.Fprintln(stderr, "Collectors: k8s (read-only Kubernetes RBAC + ServiceAccounts)")
+		fmt.Fprintln(stderr, "Collectors (all read-only, GET/POST read APIs only, bounded pagination):")
+		fmt.Fprintln(stderr, "  k8s     Kubernetes RBAC + ServiceAccounts (writes a --k8s export)")
+		fmt.Fprintln(stderr, "  aws     AWS IAM roles, trust/inline/attached policies, OIDC providers (writes an aws-iam-export/v1 for --aws-iam)")
+		fmt.Fprintln(stderr, "  github  GitHub org repos, teams, deploy keys and collaborators (writes a github-org-export/v1 for --github-org)")
 		return exitError
 	}
 	switch strings.ToLower(args[0]) {
 	case "k8s", "kubernetes":
 		return cmdCollectK8s(args[1:], stdout, stderr)
+	case "aws", "aws-iam":
+		return cmdCollectAWS(args[1:], stdout, stderr)
+	case "github", "github-org":
+		return cmdCollectGitHub(args[1:], stdout, stderr)
 	case "help", "--help", "-h":
-		fmt.Fprintln(stdout, "Usage: aig collect k8s [flags]")
+		fmt.Fprintln(stdout, "Usage: aig collect <k8s|aws|github> [flags]")
 		return exitOK
 	default:
-		return fail(stderr, fmt.Errorf("unknown collector %q (available: k8s)", args[0]))
+		return fail(stderr, fmt.Errorf("unknown collector %q (available: k8s, aws, github)", args[0]))
 	}
+}
+
+func cmdCollectAWS(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("collect aws", stderr)
+	region := fs.String("region", "", "AWS region used for SigV4 signing (default AWS_REGION, then us-east-1)")
+	endpoint := fs.String("endpoint", "", "IAM API endpoint override (default https://iam.amazonaws.com; for tests/proxies)")
+	environment := fs.String("environment", "", "environment label recorded on imported roles")
+	owner := fs.String("owner", "", "owner label recorded on imported roles")
+	output := fs.String("output", "aws-iam-export.json", "output export path ('-' for stdout)")
+	fs.StringVar(output, "o", "aws-iam-export.json", "output export path (alias for --output)")
+	fs.StringVar(output, "out", "aws-iam-export.json", "output export path (alias for --output)")
+	maxPages := fs.Int("max-pages", 10, "maximum pages per paginated IAM list call")
+	maxRequests := fs.Int("max-requests", 500, "maximum total IAM API requests per run")
+	timeout := fs.Duration("timeout", 120*time.Second, "overall collection timeout")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig collect aws [flags]")
+		fmt.Fprintln(stderr, "Read-only AWS IAM collection. Credentials are read only from AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and optional AWS_SESSION_TOKEN; they are never printed or written to the export.")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) > 0 {
+		return fail(stderr, fmt.Errorf("collect aws takes no positional arguments (got %q)", positional[0]))
+	}
+	if *timeout <= 0 {
+		return fail(stderr, fmt.Errorf("--timeout must be positive"))
+	}
+	ctx, cancel := stdctx.WithTimeout(stdctx.Background(), *timeout)
+	defer cancel()
+	data, warnings, err := collect.CollectAWSIAM(ctx, collect.AWSIAMOptions{
+		Region: *region, Endpoint: *endpoint, Environment: *environment, Owner: *owner,
+		MaxPages: *maxPages, MaxRequests: *maxRequests,
+	})
+	for _, w := range warnings {
+		fmt.Fprintln(stderr, "warning: "+w)
+	}
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if err := writeOutput(*output, string(data), stdout); err != nil {
+		return fail(stderr, err)
+	}
+	if *output != "" && *output != "-" {
+		fmt.Fprintf(stderr, "aig: wrote read-only AWS IAM export (aws-iam-export/v1) to %s; build it with: aig build --aws-iam %s\n", *output, *output)
+	}
+	return exitOK
+}
+
+func cmdCollectGitHub(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("collect github", stderr)
+	org := fs.String("org", "", "GitHub organization login (required)")
+	apiURL := fs.String("api-url", "", "GitHub REST API base URL (default https://api.github.com; for GHES or tests)")
+	output := fs.String("output", "github-org-export.json", "output export path ('-' for stdout)")
+	fs.StringVar(output, "o", "github-org-export.json", "output export path (alias for --output)")
+	fs.StringVar(output, "out", "github-org-export.json", "output export path (alias for --output)")
+	maxPages := fs.Int("max-pages", 10, "maximum pages for org repos/teams pagination")
+	maxRepos := fs.Int("max-repos", 200, "maximum repositories inspected for deploy keys and collaborators")
+	maxRequests := fs.Int("max-requests", 1500, "maximum total GitHub API requests per run")
+	timeout := fs.Duration("timeout", 180*time.Second, "overall collection timeout")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: aig collect github --org NAME [flags]")
+		fmt.Fprintln(stderr, "Read-only GitHub organization collection. The token is read only from GITHUB_TOKEN or GH_TOKEN and is never printed or written to the export.")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) > 0 {
+		return fail(stderr, fmt.Errorf("collect github takes no positional arguments (got %q)", positional[0]))
+	}
+	if strings.TrimSpace(*org) == "" {
+		return fail(stderr, fmt.Errorf("--org is required"))
+	}
+	if *timeout <= 0 {
+		return fail(stderr, fmt.Errorf("--timeout must be positive"))
+	}
+	ctx, cancel := stdctx.WithTimeout(stdctx.Background(), *timeout)
+	defer cancel()
+	data, warnings, err := collect.CollectGitHubOrg(ctx, collect.GitHubOrgOptions{
+		Org: *org, APIURL: *apiURL, MaxPages: *maxPages, MaxRepos: *maxRepos, MaxRequests: *maxRequests,
+	})
+	for _, w := range warnings {
+		fmt.Fprintln(stderr, "warning: "+w)
+	}
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if err := writeOutput(*output, string(data), stdout); err != nil {
+		return fail(stderr, err)
+	}
+	if *output != "" && *output != "-" {
+		fmt.Fprintf(stderr, "aig: wrote read-only GitHub org export (github-org-export/v1) to %s; build it with: aig build --github-org %s\n", *output, *output)
+	}
+	return exitOK
 }
 
 func cmdCollectK8s(args []string, stdout, stderr io.Writer) int {
@@ -351,6 +477,7 @@ func cmdCollectK8s(args []string, stdout, stderr io.Writer) int {
 	owner := fs.String("owner", "", "owner label recorded in the export")
 	output := fs.String("output", "k8s-export.json", "output export path ('-' for stdout)")
 	fs.StringVar(output, "o", "k8s-export.json", "output export path (alias for --output)")
+	fs.StringVar(output, "out", "k8s-export.json", "output export path (alias for --output)")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: aig collect k8s [flags]")
 		fs.PrintDefaults()
@@ -517,6 +644,9 @@ func cmdAnalyze(args []string, stdout, stderr io.Writer) int {
 	query := fs.String("query", "", "run only one query ID (e.g. AIG-001)")
 	pubKey := fs.String("public-key", "", "verify snapshot signature with this Ed25519 public key before analysis")
 	sigPath := fs.String("sig", "", "detached signature file (default: <snapshot>.sig when --public-key is set)")
+	since := fs.String("since", "", "only consider usage events at or after this RFC3339 timestamp")
+	until := fs.String("until", "", "only consider usage events at or before this RFC3339 timestamp")
+	maxHops := fs.Int("max-hops", 3, "maximum attribution hops from a grant to owning principals (1-10)")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: aig analyze [flags] <snapshot.json>")
 		fs.PrintDefaults()
@@ -544,15 +674,18 @@ func cmdAnalyze(args []string, stdout, stderr io.Writer) int {
 	if verifyPub != "" && verifySig == "" {
 		verifySig = snapPath + ".sig"
 	}
+	if _, err := (grants.Options{Since: *since, Until: *until, MaxHops: *maxHops}).Normalize(); err != nil {
+		return fail(stderr, err)
+	}
 	g, err := loadVerified(snapPath, verifyPub, verifySig)
 	if err != nil {
 		return fail(stderr, err)
 	}
-	findings, err := analyze.Run(g, *query)
+	findings, err := analyze.RunWithOptions(g, *query, analyze.Options{UsageSince: *since, UsageUntil: *until, MaxHops: *maxHops})
 	if err != nil {
 		return fail(stderr, err)
 	}
-	rep := report.Build(g, findings, version.Version)
+	rep := report.BuildWithOptions(g, findings, version.Version, report.Options{UsageSince: *since, UsageUntil: *until, MaxHops: *maxHops})
 	var content string
 	switch strings.ToLower(*outFmt) {
 	case "text":
@@ -664,6 +797,9 @@ func cmdLeastPrivilege(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(output, "o", "", "write proposals to file (alias for --output)")
 	pubKey := fs.String("public-key", "", "verify snapshot signature with this Ed25519 public key before generating proposals")
 	sigPath := fs.String("sig", "", "detached signature file (default: <snapshot>.sig when --public-key is set)")
+	since := fs.String("since", "", "only consider usage events at or after this RFC3339 timestamp")
+	until := fs.String("until", "", "only consider usage events at or before this RFC3339 timestamp")
+	maxHops := fs.Int("max-hops", 3, "maximum attribution hops from a grant to owning principals (1-10)")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: aig least-privilege [flags] <snapshot.json>")
 		fs.PrintDefaults()
@@ -693,7 +829,10 @@ func cmdLeastPrivilege(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	plan := leastpriv.Build(g, version.Version)
+	plan, err := leastpriv.BuildWithOptions(g, version.Version, grants.Options{Since: *since, Until: *until, MaxHops: *maxHops})
+	if err != nil {
+		return fail(stderr, err)
+	}
 	var content string
 	if format == "json" {
 		content, err = leastpriv.RenderJSON(plan)

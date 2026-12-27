@@ -1,0 +1,12 @@
+{
+  "policies": [
+    {
+      "name": "ci-deploy",
+      "policy": "path \"secret/data/ci/*\" { capabilities = [\"read\", \"list\"] }\npath \"secret/data/ci/deploy-token\" { capabilities = [\"read\", \"create\", \"update\", \"delete\"] }\npath \"sys/policies/acl/*\" { capabilities = [\"sudo\", \"read\", \"list\"] }\n"
+    },
+    {
+      "name": "readonly",
+      "policy": "path \"secret/data/public/*\" { capabilities = [\"read\"] }\n"
+    }
+  ]
+}

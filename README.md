@@ -25,9 +25,24 @@ Agent Identity Graph maps AI agents, MCP servers, tools, credentials, CI workflo
        the path.
 ```
 
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [docs/input-formats.md](docs/input-formats.md) | Every `aig build` input format, canonical node IDs, and the exact mapping for `--aws-iam`, `--github-org`, `--vault-policy` and `--gcp-iam` |
+| [docs/graph-model.md](docs/graph-model.md) | Node/edge types, action classification, wildcard expansion, snapshot format, usage/attribution semantics, signing |
+| [docs/queries.md](docs/queries.md) | All 11 built-in path queries, severity, false-positive notes, limits and attribution rules |
+| [docs/threat-model.md](docs/threat-model.md) | Trust boundaries, what the collectors do and do not protect against, deployment guidance |
+| [docs/benchmark.md](docs/benchmark.md) | Reproducible benchmark method and measured results on the synthetic fixtures |
+| [docs/comparison.md](docs/comparison.md) | What `aig` does and does not replace, compared with adjacent open-source tools |
+| [schemas/README.md](schemas/README.md) | Published `agent-identity-graph/v1` JSON Schema and compatibility policy |
+| [SECURITY.md](SECURITY.md) | Supported versions, release verification, reporting, collector data handling |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup, adding importers/queries, demo snapshot rebuild |
+| [CHANGELOG.md](CHANGELOG.md) | Release notes |
+
 ## Project status
 
-**Alpha (`v0.6.1`).** The graph builder, read-only importers (including external MCPMap inventories), read-only live Kubernetes RBAC collector, 11 path queries, snapshot drift reports, least-privilege proposals (Terraform/JSON), Ed25519 snapshot signing, Neo4j Cypher export, and text/JSON/SARIF/Markdown/HTML reports are implemented and tested. Release archives ship with CycloneDX SBOMs, GitHub build-provenance attestations and keyless cosign signatures; CodeQL and OpenSSF Scorecard run in CI.
+**Alpha (`v0.7.0`).** The graph builder, read-only importers (GitHub/agents, AWS IAM, Kubernetes RBAC, agent-preflight, MCPMap, Vault policies, GCP IAM, AWS IAM and GitHub org collector exports), read-only live collectors for Kubernetes RBAC, AWS IAM and GitHub organizations, 11 path queries with transitive usage attribution and `--since`/`--until` time windows, snapshot drift reports, least-privilege proposals (Terraform/JSON), Ed25519 snapshot signing, Neo4j Cypher export, and text/JSON/SARIF/Markdown/HTML reports are implemented and tested. Release archives ship with CycloneDX SBOMs, GitHub build-provenance attestations and keyless cosign signatures; CodeQL and OpenSSF Scorecard run in CI.
 
 - **44 nodes, 56 edges, 7 usage events** in the included demo snapshot
 - **11 / 11 built-in queries** produce explained findings on the demo
@@ -35,24 +50,34 @@ Agent Identity Graph maps AI agents, MCP servers, tools, credentials, CI workflo
 - **21 least-privilege proposals** for the demo (1 wildcard scoping, 4 action pruning, 16 unused-grant removals)
 - `aig diff` deterministic text/JSON snapshot drift with node/edge/usage changes and risk delta
 - Ed25519 snapshot sign/verify, tamper detection and verified analysis
-- Unit, integration and CLI tests across importer, model, analysis, report, snapshot, drift, least-privilege and CLI layers
+- **Read-only live collectors** (`aig collect k8s|aws|github`): GET/POST read-only API calls with bounded pagination, request budgets, timeouts and credentials read only from the environment (never logged or written to exports)
+- **Additional importers**: `--aws-iam` (collector export), `--github-org` (collector export), `--vault-policy` (HCL-ish Vault policy text or JSON), `--gcp-iam` (service accounts, Workload Identity Federation bindings, IAM policy bindings)
+- **Transitive usage attribution** (bounded `--max-hops`, default 3, cycle-safe) and **`--since`/`--until` time windows** (RFC3339, inclusive) on `aig analyze` and `aig least-privilege`
+- Unit, integration and CLI tests across importer, model, analysis, report, snapshot, drift, least-privilege, collector and CLI layers
 
-It is intentionally **offline and snapshot-based** in this release: it reads exported JSON, does not call cloud APIs, does not store secrets, and does not run an always-on server. See [Limits and roadmap](#limits-and-roadmap).
+`aig build`, `aig analyze`, `aig diff`, `aig least-privilege`, `aig export` and `aig doctor` remain **offline**: they read files only. The only network-capable commands are the opt-in read-only collectors, which talk to the API endpoint you point them at; there is no telemetry, no always-on server and no secret storage. See [Limits and roadmap](#limits-and-roadmap).
 
 ## What it does
 
 - **Builds one identity graph** from read-only exports:
   - GitHub/agent manifests (agents, MCP servers, tools, workflows, credentials, grants)
   - AWS IAM (roles, trust policies, permission policies, resources)
-  - Kubernetes RBAC (service accounts, roles, bindings, rule resources)
+  - Kubernetes RBAC (service accounts, roles, bindings, rule resources) — and a read-only live collector (`aig collect k8s`)
   - agent-preflight JSON reports (scanned agents, discovered MCP servers, findings)
   - MCPMap inventories (`--mcpmap inventory.json`, `mcpmap.inventory/v1`): external MCP servers and tools, A2A agents and OAuth metadata resources, marked `internet_exposed` when MCPMap observed them reachable; entries whose URL exactly matches an existing internal MCP server/agent are correlated onto that node (`mcpmap_correlated: true`) so exposure flows through existing paths
+  - AWS IAM collector exports (`--aws-iam`, `aws-iam-export/v1`): account, roles, trust policies, inline and attached managed policies, OIDC providers
+  - GitHub org collector exports (`--github-org`, `github-org-export/v1`): repositories, teams with repository permissions, deploy keys, collaborators
+  - HashiCorp Vault policies (`--vault-policy`): HCL-ish policy text or JSON, path capabilities mapped to policy → path grants
+  - GCP IAM (`--gcp-iam`, `gcp-iam-export/v1`): service accounts, Workload Identity Federation bindings, IAM policy bindings and explicit grants
   - Usage events (JSON/JSONL) for granted-vs-used analysis
-- **Collects Kubernetes RBAC live, read-only** (`aig collect k8s`): GET-only requests to the Kubernetes API for ClusterRoles, Roles, bindings and ServiceAccounts, emitted as a `--k8s` export; optional bearer token, token file and CA bundle.
+- **Collects live, read-only**:
+  - `aig collect k8s` — GET-only requests to the Kubernetes API for ClusterRoles, Roles, bindings and ServiceAccounts, emitted as a `--k8s` export; optional bearer token, token file and CA bundle.
+  - `aig collect aws` — read-only AWS IAM calls (`ListRoles`, `GetRole`, `ListRolePolicies`, `GetRolePolicy`, `ListAttachedRolePolicies`, `GetPolicy`, `GetPolicyVersion`, `ListOpenIDConnectProviders`, `GetOpenIDConnectProvider`) signed with a stdlib-only AWS SigV4 client; credentials only from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optional `AWS_SESSION_TOKEN` and `AWS_REGION`/`--region`; emits `aws-iam-export/v1` for `aig build --aws-iam`.
+  - `aig collect github --org NAME` — read-only GET requests for org repositories, teams and team repository permissions, deploy keys and collaborators; token only from `GITHUB_TOKEN`/`GH_TOKEN`; emits `github-org-export/v1` for `aig build --github-org`.
 - **Expands wildcard policies** into explicit `Policy -> Resource` edges only within the matching provider and cluster scope.
 - **Runs 11 built-in path queries** for admin reach, secret reach, internet-exposed production paths, MCP production writes, CI admin, public trust, cross-account role assumption, dormant admin roles, unused sensitive credentials, credential blast radius and unused granted permissions.
 - **Explains every finding** with the exact node/edge path, edge-covered actions/flags, why it matters and how to remediate it.
-- **Compares granted vs used** access using usage events; identifies dormant admin roles, unused sensitive credentials and granted actions never exercised on their target resource (`AIG-011`).
+- **Compares granted vs used** access using usage events; identifies dormant admin roles, unused sensitive credentials and granted actions never exercised on their target resource (`AIG-011`). Usage is attributed **transitively** through `maps_to`, `assumes`, `has_policy`, `has_credential`, `uses_identity`, `bound_to` and `uses` edges up to `--max-hops N` (default 3, max 10, cycle-safe), and can be restricted to an inclusive RFC3339 `--since`/`--until` window.
 - **Detects snapshot drift** (`aig diff`): added/removed/changed nodes and edges, added/removed usage events and the resulting finding/risk delta, with `--fail-on-drift` / `--fail-on-risk` CI gates.
 - **Generates least-privilege proposals** (`aig least-privilege`): scopes wildcard/admin grants to actions observed in usage, prunes unused actions, and removes unused grants as reviewable Terraform HCL or JSON.
 - **Signs and verifies snapshots** with Ed25519, and refuses verified analysis when the snapshot changed.
@@ -143,7 +168,7 @@ sha256sum -c checksums.txt --ignore-missing
 # 2. Verify the GitHub build-provenance attestation for an archive
 gh attestation verify <archive> --repo Amirhosseing/agent-identity-graph
 
-# 3. Verify the keyless cosign signature bundle (replace <tag> with e.g. v0.6.1)
+# 3. Verify the keyless cosign signature bundle (replace <tag> with e.g. v0.7.0)
 cosign verify-blob --bundle <archive>.sigstore.json \
   --certificate-identity "https://github.com/Amirhosseing/agent-identity-graph/.github/workflows/release.yml@refs/tags/<tag>" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com <archive>
@@ -157,9 +182,11 @@ The same `gh attestation verify` and `cosign verify-blob` commands work for `*.c
 |---|---|
 | `aig build` | Import exports into one graph, expand wildcards, save a deterministic snapshot |
 | `aig collect k8s` | Read-only GET collector for live Kubernetes RBAC + ServiceAccounts, writing a `--k8s` export |
-| `aig analyze <snapshot>` | Run queries, render a report, optionally verify a signature and gate CI |
+| `aig collect aws` | Read-only AWS IAM collector (stdlib SigV4; env credentials only) writing an `aws-iam-export/v1` for `--aws-iam` |
+| `aig collect github --org NAME` | Read-only GitHub org collector (repos, teams, deploy keys, collaborators; env token only) writing a `github-org-export/v1` for `--github-org` |
+| `aig analyze <snapshot>` | Run queries, render a report, optionally verify a signature and gate CI; supports `--since`/`--until` and `--max-hops` |
 | `aig diff <old> <new>` | Compare snapshots (nodes, edges, usage) and analysis risk delta; emits `text` or `json` (`agent-identity-graph.drift/v1`) |
-| `aig least-privilege <snapshot>` | Derive scoped-policy / unused-grant proposals; emits `terraform` (default) or `json` (`agent-identity-graph.least-privilege/v1`), optionally verifying a snapshot signature |
+| `aig least-privilege <snapshot>` | Derive scoped-policy / unused-grant proposals; emits `terraform` (default) or `json` (`agent-identity-graph.least-privilege/v1`), optionally verifying a snapshot signature; supports `--since`/`--until` and `--max-hops` |
 | `aig queries` | List built-in queries with IDs, default severity and descriptions |
 | `aig explain <snapshot> <finding-id>` | Show one finding's full path, edge evidence, explanation and fix |
 | `aig export <snapshot> --format cypher\|json [--sign-key PRIV]` | Export an idempotent Neo4j `MERGE` Cypher script (with optional signature verification) or canonical snapshot JSON; `--sign-key` writes a detached `aig.file-signature/v1` signature (`<output>.sig`) for the export file |
@@ -195,7 +222,7 @@ Use `--fail-on none` to always exit `0` after a successful scan. `diff` exits `0
 | AIG-008 | medium | Dormant administrative role | Admin Role with no usage events (marked `unused`) |
 | AIG-009 | medium | Sensitive credential is never used | Sensitive Credential with no usage events (marked `unused`) |
 | AIG-010 | high | Credential can reach an administrative role | Credential → … → admin Role |
-| AIG-011 | medium (high for wildcard/admin) | Granted permission is never used | Usage events exist and a Credential `grants` / Policy `allows` action on a resource is never exercised by the owning principal(s) |
+| AIG-011 | medium (high for wildcard/admin) | Granted permission is never used | Usage events exist and a Credential `grants` / Policy `allows` action on a resource is never exercised by the owning principal(s), attributed transitively up to `--max-hops` (default 3) within the optional `--since`/`--until` window |
 
 Path queries are explained in [docs/queries.md](docs/queries.md). Each finding includes:
 
@@ -240,6 +267,50 @@ aig least-privilege snapshot.json --public-key aig-public.pem --sig snapshot.jso
 
 The Terraform output contains commented proposal details for every change, ready-to-review replacement `aws_iam_policy` resources (with `jsonencode` policy documents rebuilt from all remaining grants on affected AWS policies, scoped `Action`/`Resource` statements and unique `Sid`s), and manual-review comment blocks for credential grants and Kubernetes RBAC policies. Proposals are offline recommendations only — the command never calls a cloud API and changes no state; review and apply through your normal IaC/change process. Without usage events, no proposals are generated.
 
+### Usage time windows and transitive attribution
+
+`aig analyze` and `aig least-privilege` accept the same attribution flags:
+
+```sh
+# Only count usage observed in December 2026 (inclusive RFC3339 bounds)
+aig analyze snapshot.json --since 2026-12-01T00:00:00Z --until 2026-12-31T23:59:59Z --fail-on none
+aig least-privilege snapshot.json --since 2026-12-01T00:00:00Z --until 2026-12-31T23:59:59Z --out json
+
+# Bound transitive attribution (default 3 hops; 1 = direct principal only; max 10)
+aig analyze snapshot.json --max-hops 1 --query AIG-011 --out json
+```
+
+- **Time window:** `--since` and `--until` are inclusive RFC3339 bounds. Events outside the window are ignored by usage-aware queries (`AIG-008`, `AIG-009`, `AIG-011`) and by least-privilege proposals. When a window is set, events with an empty or unparseable timestamp are excluded (they cannot be placed in time). A snapshot with no in-window usage behaves like a snapshot without usage: `AIG-011` and least-privilege emit nothing, while `AIG-008`/`AIG-009` report dormant roles/credentials.
+- **Transitive attribution:** a usage event exercises a grant when its principal can reach the grant's source through at most `--max-hops` delegation edges, traversed in reverse: `maps_to`, `assumes`, `has_policy`, `has_credential`, `uses_identity`, `bound_to`, `uses`. For example a policy grant is attributed to its attached role (1 hop), credentials that `maps_to` the role or workflows that `assumes` it (2 hops), and agents that use those workflows or hold those credentials (3 hops). Traversal is cycle-safe and each node is visited once. `can_assume` (trust) is deliberately **not** an attribution edge: a role that *may* assume another role has not exercised that role's permissions. `AIG-008`/`AIG-009` remain direct principal checks restricted to the window.
+- **Outputs:** `aig analyze --out json` adds `usage_since`, `usage_until` (when a window is set) and `max_hops` (when non-default); `aig least-privilege --out json` adds an `attribution` object `{since, until, max_hops}` when non-default and counts only in-window usage events; Terraform output gains a `# attribution: ...` header line. Default output is unchanged.
+
+### Live read-only collectors
+
+All collectors are opt-in, read-only, bounded and never print or write credentials. They emit versioned exports that `aig build` consumes offline.
+
+```sh
+# AWS IAM -> aws-iam-export/v1 (credentials only from the environment)
+export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...   # optional AWS_SESSION_TOKEN
+aig collect aws --region us-east-1 --out aws-iam-export.json
+aig build --aws-iam aws-iam-export.json --aws exports/aws-resources.json -o snapshot.json
+
+# GitHub organization -> github-org-export/v1 (token only from GITHUB_TOKEN or GH_TOKEN)
+export GITHUB_TOKEN=...   # read:org; repo admin/push for deploy keys and collaborators
+aig collect github --org acme --out github-org-export.json
+aig build --github-org github-org-export.json --github exports/github.json -o snapshot.json
+
+# Kubernetes RBAC -> existing --k8s export
+aig collect k8s --api-url https://kubernetes.default.svc --token-file token -o k8s-export.json
+```
+
+| Collector | API calls (all read-only) | Bounds | Credentials |
+|---|---|---|---|
+| `collect aws` | IAM `ListRoles`, `GetRole`, `ListRolePolicies`, `GetRolePolicy`, `ListAttachedRolePolicies`, `GetPolicy`, `GetPolicyVersion`, `ListOpenIDConnectProviders`, `GetOpenIDConnectProvider` | `--max-pages` (default 10, max 50) per paginated list, `--max-requests` (default 500, max 2000), `--timeout` (default 120s), 8 MiB response cap, loop detection on repeated `Marker`; output via `--out`/`--output`/`-o` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optional `AWS_SESSION_TOKEN`; region from `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION`, else `us-east-1` |
+| `collect github` | `GET /orgs/{org}/repos`, `/orgs/{org}/teams`, `/orgs/{org}/teams/{team}/repos`, `/repos/{org}/{repo}/keys`, `/repos/{org}/{repo}/collaborators` | `--max-pages` (default 10), `--max-repos` (default 200, max 1000), `--max-requests` (default 1500, max 5000), `--timeout` (default 180s), 8 MiB response cap; 403/404 on teams, keys or collaborators degrades to a warning, 401 aborts | `GITHUB_TOKEN` (or `GH_TOKEN`); never logged or exported |
+| `collect k8s` | GET ClusterRoles, Roles, ClusterRoleBindings, RoleBindings, ServiceAccounts | 5 pages per list, 20s client timeout | `--token`, `--token-file`, `KUBERNETES_TOKEN` |
+
+Collector exports can contain account IDs, role ARNs, repository names and trust-policy principals. Treat them as confidential (see [SECURITY.md](SECURITY.md)). Deploy-key material is never copied into GitHub exports (only key type and metadata).
+
 ## Snapshot signing and trusted analysis
 
 Ed25519 keys and detached signatures provide snapshot integrity and provenance across machines and CI.
@@ -272,9 +343,14 @@ If `--public-key` is given without `--sig`, `analyze` uses `<snapshot>.sig`. Ver
 aig build \
   --github exports/github.json \
   --aws exports/aws.json \
+  --aws-iam aws-iam-export.json \
   --k8s exports/k8s.json \
   --agent agent-manifest.json \
   --agent-preflight exports/agent-preflight.json \
+  --mcpmap exports/mcpmap-inventory.json \
+  --github-org github-org-export.json \
+  --vault-policy policies/ci-deploy.hcl \
+  --gcp-iam exports/gcp-iam.json \
   --usage exports/usage.jsonl \
   -o snapshot.json
 ```
@@ -284,31 +360,44 @@ aig build \
 | `--github` | GitHub/agent export | `org`, `agents`, `mcp_servers`, `workflows`, `credentials` |
 | `--agent` | Agent/MCP manifest | Same sections (`agents`, `mcp_servers`, `credentials`); no workflows required |
 | `--aws` | AWS IAM export | `account_id`, `resources`, `roles` with `trust_policy` and inline `policies` |
+| `--aws-iam` | AWS IAM collector export (`aws-iam-export/v1`) | `account_id`, `region`, `roles` with `trust_policy`, `inline_policies`, `attached_policies`; `oidc_providers` |
 | `--k8s` | Kubernetes RBAC export | `cluster`, `environment`, `service_accounts`, `roles`, `bindings` |
 | `--agent-preflight` | agent-preflight JSON report | `target`, `files`, `summary`, `findings` (creates Agent and MCP nodes) |
+| `--mcpmap` | MCPMap inventory (`mcpmap.inventory/v1`) | External MCP servers/tools, A2A agents, OAuth metadata resources |
+| `--github-org` | GitHub org collector export (`github-org-export/v1`) | `org`, `repos`, `teams` (with repository permissions), `deploy_keys`, `collaborators` |
+| `--vault-policy` | Vault policy (HCL-ish text or JSON) | `path "..." { capabilities = [...] }` rules mapped to `Role`/`Policy`/`Resource` |
+| `--gcp-iam` | GCP IAM export (`gcp-iam-export/v1`) | `project`, `service_accounts`, `workload_identity_bindings`, `bindings`, `grants` |
 | `--usage` | Usage events | `{"events":[{"principal","action","resource","timestamp"}]}` or JSON array/JSONL |
 
-Usage events are imported **after** wildcard expansion so that ARN, bare role name and credential references resolve against the final graph. Usage events with CloudTrail-style assumed-role ARNs and resource ARNs are normalized to canonical node IDs.
+Usage events are imported **after** wildcard expansion so that ARN, bare role name and credential references resolve against the final graph. Usage events with CloudTrail-style assumed-role ARNs and resource ARNs are normalized to canonical node IDs. Synthetic inputs for every new format live in [`examples/fixtures/`](examples/fixtures/); exact mappings are documented in [docs/input-formats.md](docs/input-formats.md).
 
 ## How it works
 
 ```text
-GitHub / agent manifest ─┐
-AWS IAM export ──────────┤
-Kubernetes RBAC export ──┼──► Read-only importers ──► Graph nodes + typed edges
-agent-preflight report ──┤                              │
-agent / MCP manifest ────┘                              ▼
-                                             Wildcard policy expansion
-                                                         │
-Usage events (JSON/JSONL) ──► granted-vs-used ◄──────────┤
-                                                         ▼
+GitHub / agent manifest ──────┐
+AWS IAM export / --aws-iam ───┤
+Kubernetes RBAC export ───────┤
+agent-preflight report ───────┼──► Read-only importers ──► Graph nodes + typed edges
+agent / MCP manifest ─────────┤                              │
+MCPMap inventory ─────────────┤                              ▼
+Vault policy (HCL/JSON) ──────┤                    Wildcard policy expansion
+GCP IAM export ───────────────┤                              │
+GitHub org export ────────────┘                              │
+                                                             │
+Usage events (JSON/JSONL) ──► window + transitive attribution ┤
+                                                             ▼
                                               Deterministic snapshot JSON
-                                                         │
-                               ┌─────────────────────────┼─────────────────────────┐
-                               ▼                         ▼                         ▼
-                     Ed25519 sign/verify       11 path-query analyses      HTML / SARIF reports
-                                                         │
-                                        diff · least-privilege proposals
+                                                             │
+                               ┌─────────────────────────────┼─────────────────────────────┐
+                               ▼                             ▼                             ▼
+                     Ed25519 sign/verify           11 path-query analyses          HTML / SARIF reports
+                                                             │
+                                            diff · least-privilege proposals
+
+Live read-only collectors (opt-in, separate commands):
+  aig collect k8s    ──► k8s export          (GET Kubernetes API)
+  aig collect aws    ──► aws-iam-export/v1   (IAM read APIs, SigV4, env credentials)
+  aig collect github ──► github-org-export/v1 (GitHub REST GETs, env token)
 ```
 
 The engine, graph model and ID conventions are documented in [docs/graph-model.md](docs/graph-model.md). The snapshot JSON Schema (`agent-identity-graph/v1`, draft 2020-12) is published at [`schemas/agent-identity-graph.v1.schema.json`](schemas/agent-identity-graph.v1.schema.json) — see [`schemas/README.md`](schemas/README.md) for the compatibility policy — and the demo snapshot is validated against it in `go test ./...` (`internal/schemacheck`).
@@ -345,9 +434,10 @@ agent-identity-graph/
 ├── cmd/aig/                    # CLI
 ├── internal/
 │   ├── model/                  # node/edge/snapshot types, graph operations, action classification
-│   ├── importer/               # GitHub, agent, AWS, Kubernetes, agent-preflight, usage importers
-│   ├── analyze/                # 11 path queries, path DFS, findings, explanations
-│   ├── grants/                 # usage attribution for grant edges (AIG-011 + least-privilege)
+│   ├── importer/               # GitHub/agent, AWS (--aws, --aws-iam), K8s, preflight, MCPMap, GitHub org, Vault, GCP IAM, usage
+│   ├── collect/                # read-only live collectors: Kubernetes RBAC, AWS IAM (stdlib SigV4), GitHub org
+│   ├── analyze/                # 11 path queries, path DFS, findings, explanations, window/attribution options
+│   ├── grants/                 # transitive usage attribution + time-window filtering (AIG-011 + least-privilege)
 │   ├── drift/                  # snapshot diff + risk delta (text/JSON)
 │   ├── leastpriv/              # least-privilege proposals (JSON + Terraform HCL)
 │   ├── report/                 # text, JSON, SARIF, Markdown, HTML renderers
@@ -364,33 +454,36 @@ agent-identity-graph/
 │   ├── make-sbom.py            # CycloneDX 1.5 SBOMs + checksums.txt (stdlib only)
 │   └── update_packaging.py     # refresh Homebrew/Scoop/winget manifests from checksums.txt
 ├── examples/demo/              # read-only exports + deterministic snapshot
-├── docs/                       # graph model, input formats, queries, threat model
-└── .github/workflows/          # ci.yml, release.yml, codeql.yml, scorecard.yml
+├── examples/fixtures/          # synthetic inputs for the v0.7 formats (AWS IAM, GitHub org, Vault, GCP IAM, multi-hop usage)
+├── docs/                       # graph model, input formats, queries, threat model, benchmark, comparison
+└── .github/workflows/          # ci.yml, release.yml, codeql.yml, scorecard.yml, package-managers.yml
 ```
 
 ## Limits and roadmap
 
 **Known limits (alpha):**
 
-- AWS, GitHub and Entra inputs are **exported JSON**, not live cloud API calls; exporters are the trust boundary and a full AWS/GitHub collector is not included yet. Kubernetes RBAC can be collected live read-only with `aig collect k8s` (GET requests only, 5-page list cap per resource, no writes).
+- **Collectors are deliberately partial and opt-in.** `aig collect aws` reads IAM roles, inline/attached policies, trust policies and OIDC providers only — not users, groups, access keys, permission boundaries, SCPs or resource policies — and signs requests with env credentials only (no profiles, SSO, IMDS or assume-role flows). `aig collect github` reads org repos, teams and team repo permissions, deploy keys and collaborators; it does not read Actions secrets, workflow files, branch protection, org roles or fine-grained PAT permissions, and endpoints that need admin/push permission degrade to warnings on 403/404. Both cap pagination (`--max-pages`, `--max-repos`, `--max-requests`) and report truncation as warnings or errors rather than silently returning partial data. GitHub collector exports do not contain deploy-key material. Collector exports are point-in-time inventories, not audit logs.
+- `aig collect k8s` is GET-only with a 5-page list cap per resource. Entra ID, Okta and CloudTrail JSONL importers are **not** implemented; those inputs must be converted to `--agent`/`--github`/`--usage` formats.
 - AWS/GCP/Azure IAM evaluation is simplified: explicit `Allow` statements with `Action`/`Resource`, trust `Principal` and `Condition` capture; `Deny`, `NotAction`, `NotResource`, permission boundaries, SCPs and resource policies are not evaluated.
+- The `--vault-policy` importer parses `path "<pattern>" { capabilities = [...] }` blocks (HCL-ish text or JSON). It does not evaluate Vault templates, `allowed_parameters`/`required_parameters`/`max_wrapping_ttl` constraints, identity groups, token policies, auth methods or Kubernetes/AppRole bindings; a `deny` capability is skipped (not a grant); `sudo` is treated as admin+write; `create`/`update`/`patch`/`delete` are write; `read`/`list` are read. Paths are matched literally — `secret/data/ci/*` and `secret/data/ci/deploy-token` are distinct resources.
+- The `--gcp-iam` importer models service accounts, Workload Identity Federation bindings (principal → service account `assumes`), IAM policy bindings (member → role policy `has_policy`, policy → resource/project `allows`) and explicit grants. Well-known predefined roles map to synthetic actions for read/write/admin flags; other roles fall back to the role name (conservatively write, not admin). Custom roles, deny policies, IAM Conditions, organization/folder inheritance, service account keys and impersonation chains are not evaluated. Bindings without `resources` attach to the project resource.
 - Role chaining is captured from `trust_policy` principals and explicit role references; service control policies and session policies are not modeled.
 - Kubernetes RBAC supports ServiceAccount/User/Group bindings, namespaced/cluster roles and wildcard resources; admission, Pod Security and workload manifests are not imported.
-- Usage data is batch ETL, not streaming. `AIG-008`/`AIG-009` use direct principal matching; `AIG-011` and least-privilege proposals match granted actions per principal, resource and action name, with one-hop attribution from a credential to the role it `maps_to`. Actions observed only on another resource do not exercise a grant, and an empty `resource` in a usage event matches nothing. Wildcard actions (`*`, `service:*`) count as exercised when a usage action matching them is observed for the owning principal(s) on that resource.
+- Usage data is batch ETL, not streaming. `AIG-008`/`AIG-009` use direct principal matching within the optional `--since`/`--until` window. `AIG-011` and least-privilege proposals match granted actions per attributed principal, resource and action name, attributing usage transitively through `maps_to`, `assumes`, `has_policy`, `has_credential`, `uses_identity`, `bound_to` and `uses` up to `--max-hops` (default 3, max 10; cycle-safe). `can_assume` trust edges are not attribution edges. Actions observed only on another resource do not exercise a grant, and an empty `resource` in a usage event matches nothing. Wildcard actions (`*`, `service:*`) count as exercised when a usage action matching them is observed for an attributed principal on that resource. With a window set, usage events lacking a parseable RFC3339 timestamp are ignored. `AIG-008`/`AIG-009` do not attribute usage transitively, and `diff` risk deltas always use default options.
 - Drift and least-privilege outputs are deterministic for a fixed snapshot; least-privilege Terraform output renders replacement `aws_iam_policy` resources only for AWS policies. Credential-grant and Kubernetes proposals are emitted as manual-review comments because applying them requires environment-specific attachment/binding context, and no `terraform` binary is invoked or required.
 - Snapshot drift ignores provenance-only fields (`generated_at`, `sources`, per-node/edge `source`) and compares analysis risk by finding ID and severity; it is not a semantic IAM equivalence checker.
 - No persistent server, live Neo4j connection, PostgreSQL store or multi-user web UI; `aig export --format cypher` generates a reviewable, idempotent Neo4j `MERGE` script for import via `cypher-shell`, and reports are static HTML/JSON/SARIF.
 - MCPMap-imported external assets use `mcpmap-`-prefixed node IDs (`mcp:mcpmap-...`, `agent:mcpmap-...`, `resource:mcpmap-...`) so they are never silently merged with internal nodes that share a display name. They appear as external MCP/A2A/OAuth inventory in the graph; cross-linking to internal agents/roles requires additional evidence or importer mappings.
 - Heuristic path queries can produce multiple findings per resource (for example a wildcard admin role reaching every production resource). Findings are investigative leads, not proof of exploitability.
 
-**Delivered so far:** offline importers + Kubernetes RBAC collector (v0.4), MCPMap import/correlation (v0.3/v0.4), signed exports (v0.5), snapshot drift, action/resource-level unused-grant analysis (`AIG-011`) and least-privilege Terraform/JSON proposals (v0.6).
+**Delivered so far:** offline importers + Kubernetes RBAC collector (v0.4), MCPMap import/correlation (v0.3/v0.4), signed exports (v0.5), snapshot drift, action/resource-level unused-grant analysis (`AIG-011`) and least-privilege Terraform/JSON proposals (v0.6); read-only live AWS IAM and GitHub org collectors, Vault policy and GCP IAM importers, transitive multi-hop usage attribution and `--since`/`--until` time windows (v0.7).
 
 **Roadmap (not yet implemented):**
 
-- Opt-in, read-only live collectors for AWS IAM and GitHub org (GET-only, token from environment, bounded pagination), following the `aig collect k8s` pattern; Entra/Okta and CloudTrail JSONL import.
-- Transitive multi-hop usage attribution and time-window filtering for unused-grant/least-privilege analysis; change-aware drift over historical snapshot stores.
-- Optional PostgreSQL snapshot store, live Neo4j sync and OIDC SSO for a read-only web UI.
-- Later: GCP IAM and Azure RBAC/Entra connectors, permission boundaries/SCPs, OPA/Rego-compiled query layer, Jira/Slack workflow integrations.
+- Entra ID/Okta and CloudTrail JSONL import; AWS IAM users/groups/access keys and GitHub Actions secrets/workflows in the collectors.
+- Change-aware drift over historical snapshot stores; optional PostgreSQL snapshot store, live Neo4j sync and OIDC SSO for a read-only web UI.
+- Later: Azure RBAC/Entra connectors, permission boundaries/SCPs, OPA/Rego-compiled query layer, Jira/Slack workflow integrations.
 
 See [CHANGELOG.md](CHANGELOG.md) for release notes.
 

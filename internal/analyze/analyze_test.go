@@ -181,6 +181,177 @@ func TestUnusedGrantSemantics(t *testing.T) {
 	}
 }
 
+func TestUnusedGrantTransitiveAttribution(t *testing.T) {
+	// credential -> role -> policy -> resource (3 hops from credential to policy)
+	// plus a workflow that assumes the role and an agent that uses the workflow.
+	g := model.NewGraph()
+	g.AddNode(model.Node{ID: "agent:release", Type: model.TypeAgent, Name: "release"})
+	g.AddNode(model.Node{ID: "workflow:ci", Type: model.TypeWorkflow, Name: "ci"})
+	g.AddNode(model.Node{ID: "credential:deploy-key", Type: model.TypeCredential, Name: "deploy-key"})
+	g.AddNode(model.Node{ID: "role:deploy", Type: model.TypeRole, Name: "deploy"})
+	g.AddNode(model.Node{ID: "policy:deploy", Type: model.TypePolicy, Name: "deploy-policy", Provider: "aws"})
+	g.AddNode(model.Node{ID: "resource:bucket", Type: model.TypeResource, Name: "bucket", Provider: "aws"})
+	g.AddEdge(model.Edge{From: "agent:release", To: "workflow:ci", Type: "uses"})
+	g.AddEdge(model.Edge{From: "workflow:ci", To: "role:deploy", Type: "assumes"})
+	g.AddEdge(model.Edge{From: "credential:deploy-key", To: "role:deploy", Type: "maps_to"})
+	g.AddEdge(model.Edge{From: "role:deploy", To: "policy:deploy", Type: "has_policy", Actions: []string{"s3:GetObject", "s3:PutObject"}})
+	g.AddEdge(model.Edge{From: "policy:deploy", To: "resource:bucket", Type: "allows", Actions: []string{"s3:GetObject", "s3:PutObject"}})
+
+	// Usage is emitted by the agent (3 hops to the policy), never by the role.
+	g.AddUsage(model.UsageEvent{Timestamp: "2026-12-10T10:00:00Z", Principal: "agent:release", Action: "s3:GetObject", Resource: "resource:bucket"})
+
+	// Default max-hops 3 attributes agent usage through uses->assumes->has_policy.
+	findings, err := Run(g, "AIG-011")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 1 {
+		t.Fatalf("AIG-011 findings = %d, want 1: %+v", len(findings), findings)
+	}
+	if strings.Join(findings[0].UnusedActions, ",") != "s3:PutObject" {
+		t.Errorf("unused actions = %v, want [s3:PutObject]", findings[0].UnusedActions)
+	}
+	if !strings.Contains(findings[0].Explanation, "up to 3 hop(s)") {
+		t.Errorf("explanation should state the hop bound: %s", findings[0].Explanation)
+	}
+
+	// max-hops 2 stops at the workflow: the agent's usage is no longer attributed.
+	limited, err := RunWithOptions(g, "AIG-011", Options{MaxHops: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(limited) != 1 || len(limited[0].UnusedActions) != 2 {
+		t.Errorf("max-hops 2 = %+v, want both actions unused", limited)
+	}
+
+	// A time window containing only an out-of-window event has no usage
+	// evidence, so AIG-011 stays silent (same rule as a snapshot without usage).
+	before, err := RunWithOptions(g, "AIG-011", Options{UsageUntil: "2026-12-01T00:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) != 0 {
+		t.Errorf("out-of-window AIG-011 = %+v, want no findings (no in-window usage)", before)
+	}
+	// Add an in-window event from an unrelated identity: it proves the window
+	// is populated without exercising the grant, so both actions are reported unused.
+	unrelated := model.NewGraph()
+	for _, n := range g.Nodes {
+		unrelated.AddNode(*n)
+	}
+	for _, e := range g.Edges {
+		unrelated.AddEdge(e)
+	}
+	unrelated.AddNode(model.Node{ID: "identity:other", Type: model.TypeIdentity, Name: "other"})
+	// In-window usage from an unrelated identity (never attributed) plus
+	// out-of-window usage from the attributed agent (2026-12-20).
+	unrelated.AddUsage(model.UsageEvent{Timestamp: "2026-12-10T10:00:00Z", Principal: "identity:other", Action: "s3:PutObject", Resource: "resource:bucket"})
+	unrelated.AddUsage(model.UsageEvent{Timestamp: "2026-12-20T10:00:00Z", Principal: "agent:release", Action: "s3:GetObject", Resource: "resource:bucket"})
+	before, err = RunWithOptions(unrelated, "AIG-011", Options{UsageUntil: "2026-12-15T00:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) != 1 || strings.Join(before[0].UnusedActions, ",") != "s3:GetObject,s3:PutObject" || !strings.Contains(before[0].Explanation, "until 2026-12-15T00:00:00Z") {
+		t.Errorf("out-of-window = %+v", before)
+	}
+	// Without the window the agent's later event counts (s3:GetObject used) while
+	// the unrelated identity's usage never exercises the grant.
+	noWindow, _ := Run(unrelated, "AIG-011")
+	if len(noWindow) != 1 || strings.Join(noWindow[0].UnusedActions, ",") != "s3:PutObject" {
+		t.Errorf("unrelated-principal usage must not exercise the grant: %+v", noWindow)
+	}
+	// A window that includes the agent's later event sees the same partial use.
+	after, _ := RunWithOptions(unrelated, "AIG-011", Options{UsageSince: "2026-12-16T00:00:00Z"})
+	if len(after) != 1 || strings.Join(after[0].UnusedActions, ",") != "s3:PutObject" {
+		t.Errorf("since-window = %+v", after)
+	}
+	within, err := RunWithOptions(g, "AIG-011", Options{UsageSince: "2026-12-10T00:00:00Z", UsageUntil: "2026-12-11T00:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(within) != 1 || strings.Join(within[0].UnusedActions, ",") != "s3:PutObject" || !strings.Contains(within[0].Explanation, "inclusive") {
+		t.Errorf("in-window = %+v", within)
+	}
+
+	// Determinism: repeated runs produce identical findings.
+	again, _ := Run(g, "AIG-011")
+	if len(again) != 1 || again[0].ID != findings[0].ID || again[0].Explanation != findings[0].Explanation {
+		t.Error("AIG-011 transitive findings are not deterministic")
+	}
+
+	// Time-windowed dormant checks: a window before the usage event makes the
+	// used admin role dormant, a window containing it does not.
+	admin := model.NewGraph()
+	admin.AddNode(model.Node{ID: "role:admin", Type: model.TypeRole, Name: "admin", Attributes: map[string]any{"admin": true}})
+	admin.AddUsage(model.UsageEvent{Timestamp: "2026-12-10T10:00:00Z", Principal: "role:admin", Action: "s3:ListBucket"})
+	inside, _ := RunWithOptions(admin, "AIG-008", Options{UsageSince: "2026-12-01T00:00:00Z"})
+	if len(inside) != 0 {
+		t.Errorf("in-window AIG-008 = %d, want 0", len(inside))
+	}
+	outside, _ := RunWithOptions(admin, "AIG-008", Options{UsageSince: "2026-12-11T00:00:00Z"})
+	if len(outside) != 1 {
+		t.Errorf("out-of-window AIG-008 = %d, want 1", len(outside))
+	}
+	// Invalid window / hop options surface as errors.
+	if _, err := RunWithOptions(admin, "AIG-008", Options{UsageSince: "bogus"}); err == nil {
+		t.Error("invalid --since should error")
+	}
+	if _, err := RunWithOptions(admin, "AIG-008", Options{MaxHops: 99}); err == nil {
+		t.Error("invalid --max-hops should error")
+	}
+}
+
+func TestDemoTimeWindow(t *testing.T) {
+	g := demoGraph(t)
+	// The demo usage events are all on 2026-12-16. A window before them leaves
+	// AIG-011 with no usage evidence (no findings), while AIG-008/009 flag every
+	// dormant candidate.
+	before, err := RunWithOptions(g, "", Options{UsageUntil: "2026-12-15T00:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, f := range before {
+		counts[f.RuleID]++
+	}
+	// Before the window no usage exists: AIG-011 is silent, and all three admin
+	// roles (prod-emergency-admin, partner-admin, K8s agent-namespace-admin) and
+	// all five sensitive credentials are dormant.
+	if counts["AIG-011"] != 0 || counts["AIG-008"] != 3 || counts["AIG-009"] != 5 {
+		t.Errorf("before-window counts = %v", counts)
+	}
+	// A window covering the full day of demo usage produces the same findings
+	// (IDs and severities) as the unwindowed analysis.
+	full, err := RunWithOptions(g, "", Options{UsageSince: "2026-12-16T00:00:00Z", UsageUntil: "2026-12-17T00:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := Run(g, "")
+	if len(full) != len(base) {
+		t.Errorf("full-day window findings = %d, unwindowed = %d", len(full), len(base))
+	}
+	for i := range base {
+		if full[i].ID != base[i].ID || full[i].Severity != base[i].Severity || full[i].Summary != base[i].Summary {
+			t.Errorf("finding %d differs under full-day window", i)
+		}
+	}
+	// Narrow window excluding the partner-admin usage: partner-admin's wildcard
+	// on prod-config-secret becomes unused too (the scope proposal disappears).
+	narrow, err := RunWithOptions(g, "AIG-011", Options{UsageUntil: "2026-12-16T09:15:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundPartnerSecret := false
+	for _, f := range narrow {
+		if f.Start == "policy:aws:partner-admin:partner-admin" && f.Target == "resource:aws:prod-config-secret" {
+			foundPartnerSecret = true
+		}
+	}
+	if !foundPartnerSecret {
+		t.Error("narrow window should mark partner-admin wildcard on prod-config-secret as unused")
+	}
+}
+
 func findStep(f Finding, nodeID string) *PathStep {
 	for i := range f.Steps {
 		if f.Steps[i].NodeID == nodeID {

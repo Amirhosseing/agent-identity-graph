@@ -1,0 +1,41 @@
+{
+  "schema": "gcp-iam-export/v1",
+  "project": "acme-prod",
+  "project_number": "123456789012",
+  "service_accounts": [
+    {"email": "ci-deploy@acme-prod.iam.gserviceaccount.com", "display_name": "CI deploy", "owner": "platform", "environment": "prod"},
+    {"email": "legacy-admin@acme-prod.iam.gserviceaccount.com", "display_name": "Legacy admin", "owner": "platform", "environment": "prod"}
+  ],
+  "workload_identity_bindings": [
+    {
+      "principal": "workflow:acme/agent-platform:release.yml",
+      "pool": "github-pool",
+      "provider": "github-provider",
+      "attribute": "attribute.repository/acme/agent-platform",
+      "service_account": "ci-deploy@acme-prod.iam.gserviceaccount.com"
+    }
+  ],
+  "bindings": [
+    {
+      "role": "roles/storage.objectAdmin",
+      "members": ["serviceAccount:ci-deploy@acme-prod.iam.gserviceaccount.com"],
+      "resources": ["//storage.googleapis.com/projects/_/buckets/prod-artifacts-bucket"]
+    },
+    {
+      "role": "roles/secretmanager.secretAccessor",
+      "members": ["serviceAccount:ci-deploy@acme-prod.iam.gserviceaccount.com", "serviceAccount:legacy-admin@acme-prod.iam.gserviceaccount.com"],
+      "resources": ["//secretmanager.googleapis.com/projects/123456789012/secrets/prod-db-password"]
+    },
+    {
+      "role": "roles/owner",
+      "members": ["serviceAccount:legacy-admin@acme-prod.iam.gserviceaccount.com"]
+    },
+    {
+      "role": "roles/viewer",
+      "members": ["group:platform-readers@acme.example"]
+    }
+  ],
+  "grants": [
+    {"principal": "credential:gcp-ci-key", "resource": "//storage.googleapis.com/projects/_/buckets/prod-artifacts-bucket", "actions": ["storage.objects.get", "storage.objects.create"]}
+  ]
+}

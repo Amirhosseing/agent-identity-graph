@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Amirhosseing/agent-identity-graph/internal/grants"
 	"github.com/Amirhosseing/agent-identity-graph/internal/model"
 	"github.com/Amirhosseing/agent-identity-graph/internal/snapshot"
 )
@@ -115,6 +116,78 @@ func TestDemoPlan(t *testing.T) {
 	}
 	if strings.Contains(tf1, `resource "aws_iam_policy" "emergency_admin"`) {
 		t.Error("fully removed policy must not render a replacement resource")
+	}
+}
+
+func TestBuildWithOptionsWindowAndHops(t *testing.T) {
+	g := model.NewGraph()
+	g.GeneratedAt = "2026-12-20T00:00:00Z"
+	g.AddNode(model.Node{ID: "agent:a", Type: model.TypeAgent, Name: "a"})
+	g.AddNode(model.Node{ID: "workflow:w", Type: model.TypeWorkflow, Name: "w"})
+	g.AddNode(model.Node{ID: "role:r", Type: model.TypeRole, Name: "r"})
+	g.AddNode(model.Node{ID: "policy:p", Type: model.TypePolicy, Name: "p", Provider: "aws"})
+	g.AddNode(model.Node{ID: "resource:res", Type: model.TypeResource, Name: "res", Provider: "aws"})
+	g.AddEdge(model.Edge{From: "agent:a", To: "workflow:w", Type: "uses"})
+	g.AddEdge(model.Edge{From: "workflow:w", To: "role:r", Type: "assumes"})
+	g.AddEdge(model.Edge{From: "role:r", To: "policy:p", Type: "has_policy", Actions: []string{"s3:GetObject", "s3:PutObject"}})
+	g.AddEdge(model.Edge{From: "policy:p", To: "resource:res", Type: "allows", Actions: []string{"s3:GetObject", "s3:PutObject"}})
+	g.AddUsage(model.UsageEvent{Timestamp: "2026-12-10T00:00:00Z", Principal: "agent:a", Action: "s3:GetObject", Resource: "resource:res"})
+
+	// Default build: transitive attribution (3 hops) reaches the agent.
+	def := Build(g, "test")
+	if def.Attribution != nil {
+		t.Errorf("default plan must not emit attribution metadata: %+v", def.Attribution)
+	}
+	if def.Summary.Total != 1 || def.Summary.ByType[TypeRemoveUnusedActions] != 1 || strings.Join(def.Proposals[0].KeepActions, ",") != "s3:GetObject" {
+		t.Fatalf("default proposals = %+v", def.Proposals)
+	}
+
+	// Window that excludes the agent event: whole grant becomes unused.
+	excl, err := BuildWithOptions(g, "test", grants.Options{Since: "2026-12-11T00:00:00Z", MaxHops: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if excl.Attribution == nil || excl.Attribution.Since != "2026-12-11T00:00:00Z" || excl.Attribution.MaxHops != 3 || excl.UsageEvents != 0 {
+		t.Errorf("excluded plan metadata = %+v usage=%d", excl.Attribution, excl.UsageEvents)
+	}
+	if excl.Summary.Total != 0 || len(excl.Proposals) != 0 {
+		t.Errorf("no in-window usage must yield no proposals: %+v", excl.Proposals)
+	}
+
+	// max-hops 1: agent usage (3 hops) is not attributed.
+	shallow, err := BuildWithOptions(g, "test", grants.Options{MaxHops: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shallow.Attribution == nil || shallow.Attribution.MaxHops != 1 || shallow.Summary.Total != 1 || shallow.Summary.ByType[TypeRemoveUnusedGrant] != 1 {
+		t.Errorf("max-hops 1 plan = %+v attribution=%+v", shallow.Summary, shallow.Attribution)
+	}
+	// max-hops 2: workflow is attributed but its usage is named agent:a (3 hops), so still unused.
+	shallow2, _ := BuildWithOptions(g, "test", grants.Options{MaxHops: 2})
+	if shallow2.Summary.ByType[TypeRemoveUnusedGrant] != 1 {
+		t.Errorf("max-hops 2 plan = %+v", shallow2.Summary)
+	}
+	// Determinism and Terraform attribution header.
+	inWin, _ := BuildWithOptions(g, "test", grants.Options{Since: "2026-12-01T00:00:00Z", Until: "2026-12-31T00:00:00Z", MaxHops: 3})
+	js1, _ := RenderJSON(inWin)
+	inWin2, _ := BuildWithOptions(g, "test", grants.Options{Since: "2026-12-01T00:00:00Z", Until: "2026-12-31T00:00:00Z", MaxHops: 3})
+	js2, _ := RenderJSON(inWin2)
+	if js1 != js2 || !strings.Contains(js1, `"attribution"`) || !strings.Contains(js1, `"max_hops": 3`) {
+		t.Errorf("windowed JSON not deterministic or missing attribution: %s", js1)
+	}
+	tf := RenderTerraform(g, inWin)
+	if !strings.Contains(tf, "# attribution: since=2026-12-01T00:00:00Z until=2026-12-31T00:00:00Z max_hops=3") {
+		t.Errorf("Terraform output missing attribution header:\n%s", tf)
+	}
+	if strings.Contains(RenderTerraform(g, def), "# attribution:") {
+		t.Error("default Terraform output must not include an attribution header")
+	}
+	// Invalid options.
+	if _, err := BuildWithOptions(g, "test", grants.Options{MaxHops: 42}); err == nil {
+		t.Error("invalid max-hops should error")
+	}
+	if _, err := BuildWithOptions(g, "test", grants.Options{Since: "nope"}); err == nil {
+		t.Error("invalid since should error")
 	}
 }
 

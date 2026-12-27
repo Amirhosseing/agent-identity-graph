@@ -102,7 +102,7 @@ var queryList = []Query{
 	{
 		ID:          "AIG-011",
 		Title:       "Granted permission is never used",
-		Description: "When usage events exist, a credential grant or role policy grants actions on a resource that no usage event exercises. Actions are matched per principal, resource and action name; credentials that map_to a policy's role count as usage for that role.",
+		Description: "When usage events exist, a credential grant or role policy grants actions on a resource that no usage event exercises. Actions are matched per principal, resource and action name; usage is attributed transitively (bounded hops) from consuming agents, workflows and credentials through maps_to/assumes/has_policy edges, optionally restricted to a --since/--until time window.",
 		Severity:    "medium",
 		Remediation: "Remove the unused actions from the credential grant or role policy, or scope wildcard/admin grants to the actions and resources observed in usage; then re-run analysis after a full usage window.",
 		Tags:        []string{"usage", "least-privilege", "unused-grant"},
@@ -125,7 +125,10 @@ func queryByID(id string) (Query, bool) {
 	return Query{}, false
 }
 
-func runQuery(g *model.Graph, q Query) []Finding {
+// runQuery executes query q. g is the usage-filtered graph (usage events
+// outside the configured time window removed) and opts carries the normalized
+// attribution options (hop bound and window bounds).
+func runQuery(g *model.Graph, q Query, opts grants.Options) []Finding {
 	switch q.ID {
 	case "AIG-001":
 		return queryAgentAdmin(g, q)
@@ -148,7 +151,7 @@ func runQuery(g *model.Graph, q Query) []Finding {
 	case "AIG-010":
 		return queryCredentialAdmin(g, q)
 	case "AIG-011":
-		return queryUnusedGrant(g, q)
+		return queryUnusedGrant(g, q, opts)
 	default:
 		return nil
 	}
@@ -395,10 +398,25 @@ func queryUnusedCredential(g *model.Graph, q Query) []Finding {
 	return out
 }
 
-func queryUnusedGrant(g *model.Graph, q Query) []Finding {
+func queryUnusedGrant(g *model.Graph, q Query, opts grants.Options) []Finding {
 	// Without usage events there is no evidence about which grants are exercised.
 	if len(g.Usage) == 0 {
 		return nil
+	}
+	maxHops := opts.MaxHops
+	if maxHops <= 0 {
+		maxHops = grants.DefaultMaxHops
+	}
+	window := "in the exported usage window"
+	if opts.HasWindow() {
+		switch {
+		case opts.Since != "" && opts.Until != "":
+			window = fmt.Sprintf("in the usage window %s .. %s (inclusive)", opts.Since, opts.Until)
+		case opts.Since != "":
+			window = fmt.Sprintf("since %s (inclusive)", opts.Since)
+		default:
+			window = fmt.Sprintf("until %s (inclusive)", opts.Until)
+		}
 	}
 	var out []Finding
 	for _, e := range grants.GrantEdges(g) {
@@ -407,8 +425,8 @@ func queryUnusedGrant(g *model.Graph, q Query) []Finding {
 		if src == nil || tgt == nil {
 			continue
 		}
-		principals := grants.Principals(g, e.From)
-		_, unused := grants.Evaluate(g, e, principals)
+		principals := grants.PrincipalsWith(g, e.From, opts)
+		_, unused := grants.EvaluateWith(g, e, principals, opts)
 		if len(unused) == 0 {
 			continue
 		}
@@ -424,7 +442,7 @@ func queryUnusedGrant(g *model.Graph, q Query) []Finding {
 		steps := []PathStep{nodeStep(src, nil), nodeStep(tgt, &e)}
 		owner := grantOwnerLabel(g, src)
 		summary := fmt.Sprintf("%s has %d unused granted action%s on resource %q: %s", owner, len(unused), pluralS(len(unused)), tgt.Name, strings.Join(unused, ", "))
-		explanation := fmt.Sprintf("No usage event for the principal(s) owning this grant exercised %s against resource %q (%s) in the exported usage window. Granted actions are matched per principal, resource and action name; credentials that map_to the policy's role are attributed to that role. Dormant grants widen blast radius without observed value and should be removed unless covered by a documented break-glass process.", strings.Join(unused, ", "), tgt.Name, tgt.ID)
+		explanation := fmt.Sprintf("No usage event for the principal(s) attributed to this grant exercised %s against resource %q (%s) %s. Granted actions are matched per attributed principal, resource and action name; usage is attributed transitively through maps_to, assumes, has_policy, has_credential, uses_identity, bound_to and uses edges up to %d hop(s), so agents and workflows that hold or use a credential/role count for its grants. Dormant grants widen blast radius without observed value and should be removed unless covered by a documented break-glass process.", strings.Join(unused, ", "), tgt.Name, tgt.ID, window, maxHops)
 		f := makeFinding(g, q, steps, findingOpts{
 			severity:      sev,
 			unused:        true,

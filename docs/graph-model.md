@@ -29,13 +29,13 @@ Node IDs are canonical strings documented in [input-formats.md](input-formats.md
 | `exposes` | MCPServer → Tool | MCP server exposes a tool | `read`, `write` |
 | `has_credential` | Agent / MCPServer / Workflow → Credential | Component is configured with the credential | evidence |
 | `maps_to` | Credential → Role | Holding the credential yields the role (e.g. AWS access key) | evidence |
-| `grants` | Credential → Resource | Credential directly grants access to a resource (API token, GitHub App) | `actions`, `read`, `write`, `admin` |
-| `assumes` | Workflow → Role | CI workflow assumes a role | evidence |
+| `grants` | Credential / Identity → Resource | Credential, GitHub team/user or deploy key directly grants access to a resource (API token, GitHub App, repository permission) | `actions`, `read`, `write`, `admin` |
+| `assumes` | Workflow / Identity → Role or Identity | CI workflow assumes a role; a GCP workload identity impersonates a service account | evidence, `conditions` |
 | `uses_identity` | Agent / Workflow → Identity | Workload runs as a service account / identity | evidence |
 | `bound_to` | Identity → Role | Kubernetes RBAC binding | evidence |
-| `can_assume` | Role / Identity → Role | Trust relationship permits assuming the target role | `public`, `conditions` |
-| `has_policy` | Role → Policy | Role has a permission policy | `actions`, `read`, `write`, `admin` |
-| `allows` | Policy → Resource | Policy permits actions on a resource | `actions`, `read`, `write`, `admin`, `wildcard` |
+| `can_assume` | Role / Identity → Role | Trust relationship permits assuming the target role (including OIDC providers → role) | `public`, `conditions` |
+| `has_policy` | Role / Identity → Policy | Role has a permission policy; GCP member identity is bound to a role policy | `actions`, `read`, `write`, `admin` |
+| `allows` | Policy → Resource | Policy permits actions on a resource (AWS/Kubernetes/Vault/GCP) | `actions`, `read`, `write`, `admin`, `wildcard` |
 
 Edges with identical `(from, type, to)` are merged: actions and conditions are unioned; `read`/`write`/`admin`/`wildcard`/`public` are ORed. An edge is never silently retargeted.
 
@@ -44,10 +44,11 @@ Edges with identical `(from, type, to)` are merged: actions and conditions are u
 `model.ActionFlags` converts action/verb lists into `(read, write, admin)`:
 
 - `*`, `*:*`, `iam:*`, or any action starting with `*` → **admin, write, read**.
-- Service prefix is removed at the first `:`; `s3:GetObject` → `getobject`, `rds:StartExportTask` → `startexporttask`.
-- Write verbs include `put`, `create`, `update`, `delete`, `write`, `modify`, `attach`, `detach`, `assume`, `passrole`, `invoke`, `send`, `publish`, `set`, `add`, `remove`, `run`, `execute`, `start`, `stop`, `reboot`, `terminate`, `tag`, `untag`, `grant`, `revoke`, `enable`, `disable`, `import`, `restore`, `patch`, `bind`, `escalate`, `impersonate`, `deploy`, `push`, `sign`, `upload`, `post`.
-- Read verbs include `get`, `list`, `read`, `describe`, `query`, `select`, `scan`, `head`, `view`, `search`, `lookup`, `watch`, `decrypt`, `download`, `pull`.
-- Unknown actions are classified as **write** (conservative).
+- Service prefix is removed at the last `:`; `s3:GetObject` → `getobject`, `rds:StartExportTask` → `startexporttask`, `repo:admin` → `admin`.
+- Write verbs include `admin`, `owner`, `put`, `create`, `update`, `delete`, `write`, `modify`, `attach`, `detach`, `assume`, `passrole`, `invoke`, `send`, `publish`, `set`, `add`, `remove`, `run`, `execute`, `start`, `stop`, `reboot`, `terminate`, `tag`, `untag`, `grant`, `revoke`, `enable`, `disable`, `import`, `restore`, `patch`, `bind`, `escalate`, `impersonate`, `deploy`, `push`, `sign`, `upload`, `post`.
+- Matching an administrative verb (`admin`, `owner`) also sets **admin** (for example GitHub `repo:admin` and GCP `gcp:owner`).
+- Read verbs include `get`, `list`, `read`, `describe`, `query`, `select`, `scan`, `head`, `view`, `search`, `lookup`, `watch`, `decrypt`, `download`, `pull`, `access` (so `secretmanager.versions.access` is read).
+- Unknown actions are classified as **write** (conservative) and not admin.
 
 A role is administrative when its node has `attributes.admin == true` **or** it has a `has_policy` edge with `admin == true` (or its Policy node has `attributes.admin == true`).
 
@@ -123,15 +124,17 @@ Serialization rules:
 
 - `aig.UsedPrincipals()` is the set of `usage[].principal` values.
 - `IsUsed(id)` checks direct usage only.
-- A dormant admin role (`AIG-008`) is a Role where `roleIsAdmin` is true and `IsUsed(role.ID)` is false.
-- An unused sensitive credential (`AIG-009`) is a Credential with `attributes.sensitive == true` or sensitivity `high+` where `IsUsed(cred.ID)` is false.
-- An unused grant (`AIG-011`) is a `Credential -[grants]-> Resource` or `Policy -[allows]-> Resource` edge action never exercised by usage events for its owning principals on that exact target resource. Policy owners include attached roles and credentials that `maps_to` those roles (one hop). See [queries.md](queries.md#aig-011--granted-permission-is-never-used).
-- Usage events are not deleted when they reference nodes that do not exist (for example a principal from an unimported account); they simply don't mark any imported node as used. **Limitation:** usage is not attributed transitively through multi-hop paths.
+- A dormant admin role (`AIG-008`) is a Role where `roleIsAdmin` is true and no in-window usage event names `role.ID` as principal.
+- An unused sensitive credential (`AIG-009`) is a Credential with `attributes.sensitive == true` or sensitivity `high+` and no in-window usage event naming `cred.ID` as principal.
+- An unused grant (`AIG-011`) is a `Credential -[grants]-> Resource` or `Policy -[allows]-> Resource` edge action never exercised by in-window usage events for the principals **attributed** to its source on that exact target resource. Attribution is transitive and bounded: `grants.PrincipalsWith(g, source, opts)` starts at the source and walks incoming `maps_to`, `assumes`, `has_policy`, `has_credential`, `uses_identity`, `bound_to` and `uses` edges breadth-first up to `opts.MaxHops` (default 3, max 10; each node visited once). `can_assume` is not an attribution edge. See [queries.md](queries.md#aig-011--granted-permission-is-never-used).
+- Time windows: `grants.Options{Since, Until}` are inclusive RFC3339 bounds; `grants.FilterUsage` drops out-of-window events (and, when a window is set, events without a parseable timestamp). `analyze.RunWithOptions` and `leastpriv.BuildWithOptions` apply the same options.
+- Usage events are not deleted when they reference nodes that do not exist (for example a principal from an unimported account); they simply don't mark any imported node as used. **Limitation:** `AIG-008`/`AIG-009` remain direct principal checks and `diff` risk deltas use default attribution options.
 
 ## Snapshot drift and least-privilege outputs
 
 - `aig diff old.json new.json` parses both snapshots with the same strict loader, compares nodes/edges/usage deterministically and runs the built-in queries on both graphs to compute the risk delta. Provenance-only fields (`generated_at`, `sources`, node/edge `source`) are excluded from node/edge change detection. Output schema: `agent-identity-graph.drift/v1` (JSON) or text.
-- `aig least-privilege snapshot.json [--out terraform|json]` reads the graph and usage events only; it never calls a cloud API or executes Terraform. JSON schema: `agent-identity-graph.least-privilege/v1` with one proposal per affected grant edge (deterministic `LP-<8 hex>` ID, type, severity, rationale, current/keep/remove/observed actions). Terraform output rebuilds replacement `aws_iam_policy` resources for affected AWS policies from all remaining grants and emits manual-review comments for credential and Kubernetes proposals.
+- `aig least-privilege snapshot.json [--out terraform|json] [--since RFC3339] [--until RFC3339] [--max-hops N]` reads the graph and usage events only; it never calls a cloud API or executes Terraform. JSON schema: `agent-identity-graph.least-privilege/v1` with one proposal per affected grant edge (deterministic `LP-<8 hex>` ID, type, severity, rationale, current/keep/remove/observed actions). When non-default attribution options are used, the plan adds an `attribution` object (`since`, `until`, `max_hops`), `usage_events` counts only in-window events, and Terraform output adds a `# attribution: since=... until=... max_hops=...` header. Default output is unchanged. Terraform output rebuilds replacement `aws_iam_policy` resources for affected AWS policies from all remaining grants and emits manual-review comments for credential, GitHub, Vault, GCP and Kubernetes proposals.
+- `aig analyze --out json` adds `usage_since`, `usage_until` (when a window is set) and non-default `max_hops` to the `agent-identity-graph.report/v1` document; these fields are omitted by default.
 
 ## Snapshot signing
 

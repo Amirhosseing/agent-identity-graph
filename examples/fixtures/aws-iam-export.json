@@ -1,0 +1,77 @@
+{
+  "schema": "aws-iam-export/v1",
+  "account_id": "111122223333",
+  "region": "us-east-1",
+  "roles": [
+    {
+      "name": "ci-deploy",
+      "arn": "arn:aws:iam::111122223333:role/ci-deploy",
+      "account": "111122223333",
+      "path": "/",
+      "environment": "prod",
+      "owner": "platform",
+      "trust_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {"Federated": "token.actions.githubusercontent.com"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com"}}
+          }
+        ]
+      },
+      "inline_policies": [
+        {
+          "name": "ci-deploy-inline",
+          "document": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": ["arn:aws:s3:::prod-artifacts-bucket"]}
+            ]
+          }
+        }
+      ],
+      "attached_policies": [
+        {
+          "name": "ReadOnlyAccess",
+          "arn": "arn:aws:iam::aws:policy/ReadOnlyAccess",
+          "document": {
+            "Version": "2012-10-17",
+            "Statement": [{"Effect": "Allow", "Action": ["s3:GetObject", "ec2:DescribeInstances"], "Resource": "*"}]
+          }
+        }
+      ]
+    },
+    {
+      "name": "legacy-admin",
+      "arn": "arn:aws:iam::111122223333:role/legacy-admin",
+      "account": "111122223333",
+      "environment": "prod",
+      "owner": "platform",
+      "trust_policy": {
+        "Version": "2012-10-17",
+        "Statement": [{"Effect": "Allow", "Principal": "*", "Action": "sts:AssumeRole"}]
+      },
+      "attached_policies": [
+        {
+          "name": "AdministratorAccess",
+          "arn": "arn:aws:iam::aws:policy/AdministratorAccess",
+          "document": {
+            "Version": "2012-10-17",
+            "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]
+          }
+        }
+      ]
+    }
+  ],
+  "oidc_providers": [
+    {
+      "arn": "arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com",
+      "url": "token.actions.githubusercontent.com",
+      "client_id_list": ["sts.amazonaws.com"],
+      "thumbprint_list": ["6938fd4d98bab03faadb97b34396831e3780aea1"],
+      "account": "111122223333"
+    }
+  ]
+}

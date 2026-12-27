@@ -26,6 +26,18 @@ Other commands emit their own versioned identifiers (`agent-identity-graph.signa
   `bound_to`, `can_assume`, `has_policy`, `allows`.
 - `usage[]`: required `principal`; optional `timestamp`, `action`, `resource`, `source`.
 
+The v0.7 collectors and importers (`--aws-iam`, `--github-org`, `--vault-policy`,
+`--gcp-iam`) add **no** new node types, edge types or snapshot properties: they reuse
+existing types (`Identity`, `Credential`, `Role`, `Policy`, `Resource`) and edge types
+(`grants`, `assumes`, `can_assume`, `has_policy`, `allows`) with importer-specific
+`attributes` keys (for example `oidc_provider`, `kind: "GitHubTeam"`, `path`,
+`resource_type: "vault_path"`, `gcp_resource`), which the open `attributes` object
+already permits. The additive report/plan fields (`usage_since`, `usage_until`,
+`max_hops` in `agent-identity-graph.report/v1`; `attribution` in
+`agent-identity-graph.least-privilege/v1`) are omitted for default analysis, so the
+default output shapes are unchanged. `cmd/aig/trackc_test.go` builds a snapshot from
+every fixture under `examples/fixtures/` and validates it against this schema.
+
 The Go snapshot loader uses `json.Decoder.DisallowUnknownFields()`, so the schema sets
 `additionalProperties: false` on the document, node, edge and usage-event objects
 (except the free-form `attributes` map). Semantic constraints enforced only by the
@@ -53,6 +65,9 @@ demo inputs) by `go test ./...` through `internal/schemacheck`:
 - `TestDemoSnapshotValidatesAgainstSchema` validates the demo snapshot against this schema.
 - `TestPublishedSchemaRejectsInvalidSnapshots` mutates the demo snapshot (wrong schema id,
   unknown fields, unknown types, missing required fields) and expects rejection.
+- `TestCollectorFixturesAndAdditiveSnapshotValidate` checks the v0.7 fixtures and a snapshot
+  using the additive collector attributes against this schema, and the CLI contract test
+  `TestFixtureBuildsValidateAgainstSchema` validates snapshots built from every fixture.
 - `TestValidatorKeywords` covers the draft 2020-12 keyword subset implemented by the
   stdlib-only validator (`type`, `required`, `properties`, `items`, `enum`, `const`,
   `pattern`, `minLength`, `minimum`, `maximum`, `additionalProperties`, `allOf`, `anyOf`,

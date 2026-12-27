@@ -1,0 +1,19 @@
+{
+  "schema": "github-org-export/v1",
+  "org": "acme",
+  "repos": [
+    {"name": "agent-platform", "full_name": "acme/agent-platform", "private": true, "visibility": "private", "default_branch": "main", "html_url": "https://github.com/acme/agent-platform"},
+    {"name": "docs", "full_name": "acme/docs", "private": false, "visibility": "public"}
+  ],
+  "teams": [
+    {"slug": "platform", "name": "Platform", "privacy": "closed", "permission": "push", "repos": [{"repo": "acme/agent-platform", "permission": "admin"}]},
+    {"slug": "readers", "name": "Readers", "permission": "pull", "repos": [{"repo": "acme/docs", "permission": "pull"}]}
+  ],
+  "deploy_keys": [
+    {"repo": "acme/agent-platform", "id": 7, "title": "ci-deploy", "read_only": false, "key_type": "ssh-ed25519", "created_at": "2026-01-02T00:00:00Z"}
+  ],
+  "collaborators": [
+    {"repo": "acme/agent-platform", "login": "alice", "type": "User", "role_name": "admin"},
+    {"repo": "acme/docs", "login": "bob", "type": "User", "role_name": "read"}
+  ]
+}

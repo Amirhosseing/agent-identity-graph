@@ -161,7 +161,7 @@ func ActionFlags(actions []string) (read, write, admin bool) {
 		return false, false, false
 	}
 	writeVerbs := []string{
-		"put", "create", "update", "delete", "write", "modify", "attach", "detach",
+		"admin", "owner", "put", "create", "update", "delete", "write", "modify", "attach", "detach",
 		"assume", "passrole", "invoke", "send", "publish", "set", "add", "remove",
 		"run", "execute", "start", "stop", "reboot", "terminate", "tag", "untag",
 		"grant", "revoke", "enable", "disable", "import", "restore", "patch", "bind",
@@ -169,7 +169,7 @@ func ActionFlags(actions []string) (read, write, admin bool) {
 	}
 	readVerbs := []string{
 		"get", "list", "read", "describe", "query", "select", "scan", "head", "view",
-		"search", "lookup", "watch", "decrypt", "download", "pull",
+		"search", "lookup", "watch", "decrypt", "download", "pull", "access",
 	}
 	for _, raw := range actions {
 		a := strings.ToLower(strings.TrimSpace(raw))
@@ -194,6 +194,11 @@ func ActionFlags(actions []string) (read, write, admin bool) {
 			if strings.Contains(a, v) {
 				write = true
 				matched = true
+				if v == "admin" || v == "owner" {
+					// Explicit administrative verbs (e.g. GitHub "repo:admin",
+					// GCP "gcp:owner") mark the grant as admin as well as write.
+					admin = true
+				}
 				break
 			}
 		}

@@ -5,28 +5,37 @@ Agent Identity Graph analyzes identity and privilege data. The data is sensitive
 ## Components and trust boundaries
 
 ```text
-┌──────────────────────────────┐     ┌────────────────────────────────────┐
-│ Read-only exports (untrusted)│────▶│ aig build (local, offline)         │
-│ GitHub / agent manifest      │     │ strict JSON decode, no execution   │
-│ AWS IAM / K8s RBAC           │     │ no network, no cloud credentials   │
-│ agent-preflight report       │     └────────────────┬───────────────────┘
-│ usage events                 │                      │
-└──────────────────────────────┘                      ▼
-                                             Deterministic snapshot JSON
-                                                      │
-                          ┌───────────────────────────┼──────────────────────────┐
-                          ▼                           ▼                          ▼
-                 Ed25519 sign / verify       aig analyze (offline)      reports: HTML/JSON/
-                 (raw file bytes)           11 path queries            SARIF/Markdown/text
-                                             diff · least-privilege
+┌──────────────────────────────────────┐     ┌────────────────────────────────────┐
+│ Read-only exports (untrusted)        │────▶│ aig build (local, offline)         │
+│ GitHub / agent manifest / MCPMap     │     │ strict JSON decode, no execution   │
+│ AWS IAM (--aws, --aws-iam) / K8s     │     │ no network, no cloud credentials   │
+│ GitHub org / Vault policy / GCP IAM  │     └────────────────┬───────────────────┘
+│ agent-preflight report               │                      │
+│ usage events                         │                      ▼
+└──────────────────────────────────────┘             Deterministic snapshot JSON
+                                                              │
+                          ┌───────────────────────────────────┼──────────────────────────────┐
+                          ▼                                   ▼                              ▼
+                 Ed25519 sign / verify           aig analyze (offline)          reports: HTML/JSON/
+                 (raw file bytes)                11 path queries · window       SARIF/Markdown/text
+                                                 transitive attribution
+                                                 diff · least-privilege
+
+Opt-in network-capable collectors (separate commands, credentials from env only):
+  aig collect k8s / aws / github ──► read-only API calls ──► export JSON (never contains credentials)
 ```
 
-1. **Input files are untrusted data.** They may contain hostile strings, huge ARNs, malformed JSON, Unicode tricks, fabricated trust policies or misleading names. Decoders treat them as data; nothing in an export is executed. Least-privilege Terraform output escapes untrusted names/ARNs for HCL strings and comments; always review generated HCL before applying it.
+1. **Input files are untrusted data.** They may contain hostile strings, huge ARNs, malformed JSON, Unicode tricks, fabricated trust policies, hostile Vault policy text or misleading names. Decoders treat them as data; nothing in an export is executed. Least-privilege Terraform output escapes untrusted names/ARNs for HCL strings and comments; always review generated HCL before applying it.
 2. **The local machine and Go toolchain are trusted.** A compromised host or malicious build could change behavior. The module has **no third-party runtime dependencies** (standard library only), which keeps supply-chain surface small.
-3. **No cloud/API/network access in build/analyze/diff/least-privilege.** These commands perform no HTTP calls, have no telemetry, accounts or update checks and read only operator-supplied files. The only network-capable command is the opt-in `aig collect k8s` collector, which sends GET-only requests to the Kubernetes API URL the operator supplies (bearer token from flag/file/env) and never writes to the cluster.
+3. **No cloud/API/network access in build/analyze/diff/least-privilege.** These commands perform no HTTP calls, have no telemetry, accounts or update checks and read only operator-supplied files. The only network-capable commands are the opt-in collectors:
+   - `aig collect k8s` sends GET-only requests to the Kubernetes API URL the operator supplies (bearer token from flag/file/env) and never writes to the cluster.
+   - `aig collect aws` sends IAM read-only API calls (POST form bodies whose `Action` is one of `ListRoles`, `GetRole`, `ListRolePolicies`, `GetRolePolicy`, `ListAttachedRolePolicies`, `GetPolicy`, `GetPolicyVersion`, `ListOpenIDConnectProviders`, `GetOpenIDConnectProvider`) to `https://iam.amazonaws.com` (or `--endpoint`), signed with AWS SigV4 using credentials read only from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and optional `AWS_SESSION_TOKEN`. No credential files, SSO caches, IMDS or credential-process helpers are consulted, and no write/modify IAM action is ever callable.
+   - `aig collect github --org NAME` sends GET requests to `https://api.github.com` (or `--api-url`) for the org's repositories, teams, team repositories, deploy keys and collaborators, with the token from `GITHUB_TOKEN`/`GH_TOKEN` in the `Authorization` header only.
+4. **Collector output is confidential and never contains credentials.** Collectors never print or write access keys, session tokens or GitHub tokens, and errors include only IAM error codes/messages/request IDs or HTTP status/messages — never request headers. GitHub deploy keys are recorded as metadata (id, title, type, read-only flag) without key material. Collector exports do contain account IDs, role ARNs, repository names and trust-policy principals; store them like snapshots. `aig collect aws` trust-policy documents are not secrets but often include account IDs and principal ARNs.
 4. **Exports are not secrets vaults.** Inputs can contain ARNs, bucket/DB names, owner names, URLs and usage logs. Snapshots and reports are **confidential**; treat them as you would an IAM inventory.
 5. **Ed25519 signing keys are trusted.** If a private key is stolen, an attacker can sign a malicious snapshot. Keep private keys offline or in a secret manager; distribute only the public key. Verification uses the raw file bytes, so any whitespace change invalidates the hash.
 6. **Findings are leads, not proof.** Heuristic path queries cannot determine whether a role is actually assumable, whether a policy condition is satisfiable, or whether a human approves actions. Verify before changing production IAM.
+7. **Collector credentials are operator-supplied and scoped by the operator.** Use least-privilege, read-only credentials (AWS: `IAMReadOnlyAccess` or an equivalent role; GitHub: `read:org` plus repo read; `repo` admin/push only if deploy keys/collaborators are needed), prefer short-lived credentials, and run collectors from a trusted host. The tool cannot restrict what the supplied credentials can read.
 
 ## Assets
 
@@ -40,7 +49,10 @@ Agent Identity Graph analyzes identity and privilege data. The data is sensitive
 
 | Threat | Mitigation |
 |---|---|
-| Malicious JSON / huge inputs causing panic or resource exhaustion | Strict decoders; bounded path DFS (max depth 4–8, 50–150 paths per start, cycle-free); diff and least-privilege are single linear passes over nodes/edges/usage with no exponential search; no regex or eval over inputs. Avoid feeding multi-GB exports without pre-filtering. |
+| Malicious JSON / huge inputs causing panic or resource exhaustion | Strict decoders; bounded path DFS (max depth 4–8, 50–150 paths per start, cycle-free); diff and least-privilege are single linear passes over nodes/edges/usage with no exponential search; transitive attribution is breadth-first with a visited set and a hop cap (default 3, max 10); Vault policy parsing is a single linear scan with no regex or recursion; no eval over inputs. Avoid feeding multi-GB exports without pre-filtering. |
+| Collector runaway pagination, loops or oversized responses | Every paginated call is capped (`--max-pages`, `--max-repos`, `--max-team-pages`), total API calls are capped (`--max-requests`), each response is limited to 8 MiB, clients have 20s timeouts plus an overall `--timeout`, and repeated identical pagination markers abort with an error. Truncation is reported as a warning or error, never silently. |
+| Credential leakage from collectors | Credentials come only from environment variables (no files or profiles), are used only for request signing/headers, and are never included in exports, warnings, errors or `--output -` stdout. Error messages include only API error codes/messages/request IDs or HTTP status. Tests assert that access keys, session tokens and GitHub tokens never appear in output or errors. |
+| Hostile API responses to collectors (SSRF-style redirects, XML bombs, huge bodies) | Responses are size-limited and parsed with the stdlib XML/JSON decoders into fixed structs; no external entities are resolved by Go's `encoding/xml`; operators choose the endpoint (`--endpoint`/`--api-url`) and should not point collectors at untrusted hosts. |
 | Generated HCL injection from hostile names/ARNs | Terraform output escapes quotes, backslashes, newlines and HCL interpolation sequences (`${`, `%{`) in strings and flattens control characters in comments; output is proposals only and must be reviewed before `terraform apply`. |
 | Snapshot tampering between build and analysis | Ed25519 detached signatures over raw file SHA-256; `analyze --public-key` verifies before parsing; `snapshot verify` independent check. |
 | Wrong key or key-substitution | Signature includes `key_id`; verify checks key ID matches public key and fails on mismatch. |
@@ -54,7 +66,8 @@ Agent Identity Graph analyzes identity and privilege data. The data is sensitive
 ## Security properties
 
 - **Offline and read-only with respect to inputs.** `aig build`, `analyze`, `diff`, `least-privilege`, `queries`, `explain`, `verify`, `hash`, `inspect` and `doctor` read files only; they write only requested outputs.
-- **No execution.** No shell, cloud SDK, Kubernetes client, browser or external binary is invoked by the tool (including `terraform`; HCL proposals are text only). `aig collect k8s` is the documented opt-in exception that uses HTTP GET requests to the Kubernetes API.
+- **No execution.** No shell, cloud SDK, Kubernetes client, browser or external binary is invoked by the tool (including `terraform`; HCL proposals are text only). `aig collect k8s`, `aig collect aws` and `aig collect github` are the documented opt-in exceptions that make read-only HTTP requests to the endpoints the operator selects.
+- **Credentials never in output.** Collectors read credentials only from environment variables and never log, print or export them.
 - **Deterministic snapshots.** Fixed `--generated-at` gives byte-identical snapshots; signing and verifying can be reproduced.
 - **Strict snapshot validation.** Unknown fields, duplicate nodes/edges, missing edge endpoints, unsupported schema and empty usage principals fail loading.
 - **Deterministic finding IDs.** Hash of rule ID + path node IDs; stable across runs and report formats.
